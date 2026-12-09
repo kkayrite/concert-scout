@@ -1,7 +1,10 @@
 import React, {useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import './style.css';
-const API='http://127.0.0.1:8000/api';
+// Relative /api is served by the Vite dev-server proxy (see vite.config.ts) in
+// local development and Windows auto-start. For an independently deployed
+// frontend, build with VITE_API_URL set to the backend's absolute /api URL.
+const API=import.meta.env.VITE_API_URL||'/api';
 type Claim={kind:string;status:string;evidence:{quotation:string;url:string}[]};
 type Inst={id:number;name:string;locality?:string;address?:string;category:string;score:number;potential_score:number;completeness:number;claims:Claim[];sources:{id:number;url:string;title:string}[];contacts:{id:number;email:string;phone:string}[]};
 type Job={id:number;status:string;error?:string;task:string};
