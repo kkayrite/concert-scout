@@ -2,7 +2,8 @@
 import re
 from datetime import datetime
 from sqlalchemy import select
-from .research_models import Claim, Evidence, ClaimEvidence, SourceDocument
+from . import provenance
+from .research_models import Claim, Evidence, ClaimEvidence, ProviderCall, SourceDocument
 from .research_service import normalized
 
 def find_subject_anchor(name, quotation):
@@ -14,7 +15,8 @@ def find_subject_anchor(name, quotation):
             return root
     return None
 
-def add_concert_evidence(session, institution, doc, quotation, subject_anchor):
+def add_concert_evidence(session, institution, doc, quotation, subject_anchor,
+                         job_id: int | None = None, call: ProviderCall | None = None):
     if doc.load_status != 'загружен' or not doc.text or quotation not in doc.text:
         raise ValueError('Цитата отсутствует в загруженном источнике')
     passage = normalized(quotation)
@@ -24,10 +26,19 @@ def add_concert_evidence(session, institution, doc, quotation, subject_anchor):
         raise ValueError('География не подтверждена фрагментом')
     if 'концерт' not in passage or not any(stem in passage for stem in ('состоял', 'прош', 'провел', 'представили')):
         raise ValueError('Фрагмент не подтверждает проведённый концерт')
+    provider = call.provider if call else 'deterministic'
+    model = call.model if call else 'quote-verification'
+    prompt_version = call.prompt_version if call else None
+    schema_version = call.schema_version if call else None
+    validation_result = 'validated'
     claim = session.scalar(select(Claim).where(Claim.institution_id==institution.id, Claim.kind=='concert_history'))
     if not claim:
-        claim=Claim(institution_id=institution.id, kind='concert_history', value={'exists':True}, status='подтверждено', confidence=1.0, checked_at=datetime.utcnow(), method='проверка цитаты')
+        claim=Claim(institution_id=institution.id, kind='concert_history', value={'exists':True}, status='подтверждено', confidence=1.0, checked_at=datetime.utcnow(), method='проверка цитаты',
+                    job_id=job_id, call_id=call.id if call else None, provider=provider, model=model,
+                    prompt_version=prompt_version, schema_version=schema_version,
+                    validation_result=validation_result)
         session.add(claim); session.flush()
+        provenance.record_result(session, call, 'claim', claim.id, job_id=job_id)
     # Preserve manual decisions; contradictory automatic evidence requires review.
     elif claim.manually_confirmed and claim.status != 'подтверждено':
         conflict=session.scalar(select(Claim).where(Claim.institution_id==institution.id, Claim.kind=='concert_history', Claim.status=='противоречивые сведения', Claim.manually_confirmed==False))
@@ -39,8 +50,14 @@ def add_concert_evidence(session, institution, doc, quotation, subject_anchor):
     evidence = session.scalar(select(Evidence).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(Claim,Claim.id==ClaimEvidence.claim_id).where(Claim.institution_id==institution.id, Evidence.quotation==quotation))
     if not evidence: evidence = session.scalar(select(Evidence).where(Evidence.document_id==doc.id, Evidence.quotation==quotation))
     if not evidence:
-        evidence=Evidence(document_id=doc.id, kind='текст', quotation=quotation, extraction_method='проверка цитаты', confidence=1.0)
+        evidence=Evidence(document_id=doc.id, kind='текст', quotation=quotation,
+                          extraction_method='проверка цитаты', confidence=1.0,
+                          job_id=job_id, call_id=call.id if call else None,
+                          provider=provider, model=model,
+                          prompt_version=prompt_version, schema_version=schema_version,
+                          validation_result=validation_result)
         session.add(evidence); session.flush()
+    provenance.record_result(session, call, 'evidence', evidence.id, job_id=job_id)
     if not session.get(ClaimEvidence,(claim.id,evidence.id)):
         session.add(ClaimEvidence(claim_id=claim.id,evidence_id=evidence.id,relation='подтверждает'))
     session.flush()

@@ -52,6 +52,10 @@ class InstitutionCandidate(Base):
     possible_duplicates: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(60), default='требует ручной проверки')
     rejection_reason: Mapped[str | None] = mapped_column(Text)
+    # Batch processing state: discovery never discards overflow, it queues it.
+    processing_status: Mapped[str] = mapped_column(String(40), default='ожидает обработки')
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    source_job_id: Mapped[int | None] = mapped_column(Integer)
     discovered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     researched_at: Mapped[datetime | None] = mapped_column(DateTime)
     legacy_id: Mapped[int | None] = mapped_column(Integer, unique=True)
@@ -87,6 +91,14 @@ class Claim(Base):
     method: Mapped[str | None] = mapped_column(String(100))
     comment: Mapped[str | None] = mapped_column(Text)
     manually_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Provenance of the model call that produced the underlying evidence.
+    job_id: Mapped[int | None] = mapped_column(Integer)
+    call_id: Mapped[int | None] = mapped_column(Integer)
+    provider: Mapped[str | None] = mapped_column(String(60))
+    model: Mapped[str | None] = mapped_column(String(200))
+    prompt_version: Mapped[str | None] = mapped_column(String(60))
+    schema_version: Mapped[str | None] = mapped_column(String(60))
+    validation_result: Mapped[str | None] = mapped_column(String(60))
 
 class Evidence(Base):
     __tablename__ = 'evidence'
@@ -100,9 +112,15 @@ class Evidence(Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime)
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     extraction_method: Mapped[str | None] = mapped_column(String(80))
-    model: Mapped[str | None] = mapped_column(String(100))
+    model: Mapped[str | None] = mapped_column(String(200))
     confidence: Mapped[float] = mapped_column(Float, default=0)
     comment: Mapped[str | None] = mapped_column(Text)
+    job_id: Mapped[int | None] = mapped_column(Integer)
+    call_id: Mapped[int | None] = mapped_column(Integer)
+    provider: Mapped[str | None] = mapped_column(String(60))
+    prompt_version: Mapped[str | None] = mapped_column(String(60))
+    schema_version: Mapped[str | None] = mapped_column(String(60))
+    validation_result: Mapped[str | None] = mapped_column(String(60))
 
 class ClaimEvidence(Base):
     __tablename__ = 'claim_evidence'
@@ -114,9 +132,17 @@ class ResearchJob(Base):
     __tablename__ = 'research_jobs'
     id: Mapped[int] = mapped_column(primary_key=True)
     provider: Mapped[str] = mapped_column(String(60))
+    model: Mapped[str | None] = mapped_column(String(200))
     task: Mapped[str] = mapped_column(Text)
     requested_locality: Mapped[str] = mapped_column(String(160))
-    status: Mapped[str] = mapped_column(String(60), default='ожидает')
+    # Canonical durable state; see app.job_states.
+    status: Mapped[str] = mapped_column(String(60), default='QUEUED')
+    kind: Mapped[str] = mapped_column(String(40), default='discovery')
+    parent_job_id: Mapped[int | None] = mapped_column(Integer)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime)
+    total_discovered: Mapped[int] = mapped_column(Integer, default=0)
+    processed_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     result: Mapped[dict | None] = mapped_column(JSON)
@@ -176,3 +202,93 @@ class ManualReviewAction(Base):
     criterion: Mapped[str | None] = mapped_column(String(100))
     comment: Mapped[str | None] = mapped_column(Text)
     claim_id: Mapped[int | None] = mapped_column(ForeignKey('claims.id'))
+
+
+class ResearchBacklog(Base):
+    """Overflow discovered by a model but not processed in the current batch.
+
+    Rows are durable, so an application restart loses nothing. ``root_job_id``
+    ties every batch of one discovery tree together; a continuation job drains
+    a bounded slice and enqueues the next slice until the queue is empty.
+    """
+    __tablename__ = 'research_backlog'
+    __table_args__ = (UniqueConstraint('root_job_id', 'kind', 'dedupe_key', name='uq_backlog_item'),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    root_job_id: Mapped[int] = mapped_column(ForeignKey('research_jobs.id'))
+    parent_job_id: Mapped[int | None] = mapped_column(ForeignKey('research_jobs.id'))
+    kind: Mapped[str] = mapped_column(String(40))
+    candidate_id: Mapped[int | None] = mapped_column(ForeignKey('institution_candidates.id'))
+    institution_id: Mapped[int | None] = mapped_column(ForeignKey('institutions.id'))
+    dedupe_key: Mapped[str] = mapped_column(String(400))
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(30), default='pending')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
+class ProviderState(Base):
+    """Durable availability of one provider/model endpoint.
+
+    ``model == '*'`` is the provider-wide group row. It lets the router honour
+    a shared quota without pretending that switching a model frees resources.
+    """
+    __tablename__ = 'provider_states'
+    __table_args__ = (UniqueConstraint('provider', 'model', name='uq_provider_model'),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider: Mapped[str] = mapped_column(String(60))
+    model: Mapped[str] = mapped_column(String(200), default='*')
+    available: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    unavailable_reason: Mapped[str | None] = mapped_column(Text)
+    next_allowed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    consecutive_errors: Mapped[int] = mapped_column(Integer, default=0)
+    cooldown_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class ProviderCall(Base):
+    """Immutable record of one external model call and its raw answer."""
+    __tablename__ = 'provider_calls'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey('research_jobs.id'))
+    kind: Mapped[str] = mapped_column(String(40))
+    provider: Mapped[str] = mapped_column(String(60))
+    model: Mapped[str] = mapped_column(String(200))
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    prompt_version: Mapped[str | None] = mapped_column(String(60))
+    schema_version: Mapped[str | None] = mapped_column(String(60))
+    raw_response: Mapped[str | None] = mapped_column(Text)
+    validated: Mapped[bool] = mapped_column(Boolean, default=False)
+    validation_result: Mapped[str | None] = mapped_column(String(60))
+    validation_error: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(30), default='success')
+    error_reason: Mapped[str | None] = mapped_column(String(60))
+    retry_after_seconds: Mapped[float | None] = mapped_column(Float)
+
+
+class ResultProvenance(Base):
+    """Links one stored result (candidate, evidence, claim) to its model call."""
+    __tablename__ = 'result_provenance'
+    __table_args__ = (UniqueConstraint('call_id', 'entity_type', 'entity_id', name='uq_result_provenance'),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    call_id: Mapped[int | None] = mapped_column(ForeignKey('provider_calls.id'))
+    job_id: Mapped[int | None] = mapped_column(ForeignKey('research_jobs.id'))
+    entity_type: Mapped[str] = mapped_column(String(40))
+    entity_id: Mapped[int] = mapped_column(Integer)
+    provider: Mapped[str] = mapped_column(String(60))
+    model: Mapped[str] = mapped_column(String(200))
+    executed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    prompt_version: Mapped[str | None] = mapped_column(String(60))
+    schema_version: Mapped[str | None] = mapped_column(String(60))
+    validated: Mapped[bool] = mapped_column(Boolean, default=False)
+    validation_result: Mapped[str | None] = mapped_column(String(60))
+
+
+class AppSetting(Base):
+    __tablename__ = 'app_settings'
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[object] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

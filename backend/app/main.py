@@ -11,7 +11,12 @@ from .models import Institution, Contact, Source, Instrument, SearchRun
 from .schemas import SearchRequest, InstitutionUpdate
 from .search import build_queries, discover, fetch_page, classify_instrument
 from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment
-from .research_runner import start as start_research, cancel as cancel_research, recover_interrupted
+from .research_runner import (cancel as cancel_research, dispatch_due, pause as pause_research,
+                              recover_interrupted, resume as resume_research,
+                              start_scheduler, stop_scheduler)
+from .provider_router import provider_status
+from . import job_states, settings_service
+from .provenance import for_entity
 from .claims_service import score_claims, WEIGHTS
 from .candidate_research import research_candidate
 from .image_research import analyze_source_image
@@ -19,6 +24,8 @@ from .config import BASE_DIR
 from pydantic import BaseModel, Field
 
 Base.metadata.create_all(bind=engine)
+from .schema_migration import upgrade as upgrade_schema
+upgrade_schema()
 app = FastAPI(title="Concert Scout", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173","http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
 
@@ -29,11 +36,12 @@ class ResearchRequest(BaseModel):
 class ImageRequest(BaseModel):
     document_id: int
     image_url: str = Field(min_length=8,max_length=2000)
+    job_id: int | None = None
 
 @app.post('/api/image-analysis')
 async def analyze_image(body: ImageRequest):
     try:
-        return await analyze_source_image(body.document_id,body.image_url,BASE_DIR)
+        return await analyze_source_image(body.document_id,body.image_url,BASE_DIR,body.job_id)
     except ValueError as exc:
         raise HTTPException(422,str(exc))
 
@@ -47,33 +55,99 @@ class ReviewUpdate(BaseModel):
 @app.on_event('startup')
 async def recover_jobs():
     recover_interrupted()
-    with next_db() as db:
-        ids=list(db.scalars(select(ResearchJob.id).where(ResearchJob.status=='ожидает')))
-    for job_id in ids: start_research(job_id, BASE_DIR)
+    start_scheduler(BASE_DIR)
+    dispatch_due(BASE_DIR)
+
+@app.on_event('shutdown')
+async def stop_jobs():
+    stop_scheduler()
 
 def next_db():
     from .database import SessionLocal
     return SessionLocal()
 
+def _job_dict(job: ResearchJob) -> dict:
+    return {
+        'id': job.id, 'task': job.task, 'provider': job.provider, 'model': job.model,
+        'status': job.status, 'status_label': job_states.label(job.status),
+        'kind': job.kind, 'parent_job_id': job.parent_job_id,
+        'attempt_count': job.attempt_count,
+        'next_attempt_at': job.next_attempt_at.isoformat() if job.next_attempt_at else None,
+        'total_discovered': job.total_discovered, 'processed_count': job.processed_count,
+        'deferred': (job.result or {}).get('deferred', 0),
+        'error': job.error, 'created_at': job.created_at.isoformat(),
+        'updated_at': job.updated_at.isoformat(),
+    }
+
 @app.post('/api/research-jobs', status_code=202)
 async def new_research(body: ResearchRequest, db: Session = Depends(get_db)):
-    job = ResearchJob(provider='codex', task=body.task, requested_locality=body.locality)
+    mode = settings_service.effective()['provider_mode']
+    job = ResearchJob(provider=mode, task=body.task, requested_locality=body.locality,
+                      status=job_states.QUEUED, kind='discovery')
     db.add(job); db.commit(); db.refresh(job)
-    start_research(job.id, BASE_DIR)
+    dispatch_due(BASE_DIR)
     return {'id': job.id, 'status': job.status}
 
 @app.get('/api/research-jobs')
 def research_jobs(db: Session = Depends(get_db)):
-    return [{'id': j.id, 'task': j.task, 'status': j.status, 'error': j.error} for j in db.scalars(select(ResearchJob).order_by(ResearchJob.id.desc()))]
+    return [_job_dict(j) for j in db.scalars(
+        select(ResearchJob).order_by(ResearchJob.id.desc()))]
+
+@app.get('/api/provider-status')
+def research_providers():
+    return provider_status()
+
+@app.get('/api/provider-settings')
+def provider_settings():
+    settings = settings_service.effective()
+    return {'settings': settings, 'defaults': settings_service._defaults(),
+            'modes': list(settings_service.PROVIDER_MODES)}
+
+class ProviderSettingsUpdate(BaseModel):
+    provider_mode: str | None = None
+    batch_size: int | None = None
+    max_parallel_jobs: int | None = None
+    max_attempts: int | None = None
+    retry_base_seconds: int | None = None
+    retry_max_seconds: int | None = None
+    retry_jitter: float | None = None
+    cooldown_seconds: int | None = None
+    model_order: list[dict] | None = None
+    vision_model: str | None = None
+
+@app.patch('/api/provider-settings')
+def update_provider_settings(body: ProviderSettingsUpdate):
+    patch = {key: value for key, value in body.model_dump().items() if value is not None}
+    try:
+        updated = settings_service.update(patch)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, str(exc))
+    dispatch_due(BASE_DIR)
+    return {'settings': updated}
 
 @app.post('/api/research-jobs/{job_id}/cancel')
 async def stop_research(job_id: int):
     if not cancel_research(job_id): raise HTTPException(404, 'Активное задание не найдено')
     return {'status': 'отменяется'}
 
+@app.post('/api/research-jobs/{job_id}/pause')
+def pause_job(job_id: int):
+    if not pause_research(job_id): raise HTTPException(404, 'Задание нельзя приостановить')
+    return {'status': job_states.PAUSED}
+
+@app.post('/api/research-jobs/{job_id}/resume')
+def resume_job(job_id: int):
+    if not resume_research(job_id, BASE_DIR): raise HTTPException(404, 'Задание не приостановлено')
+    return {'status': job_states.QUEUED}
+
 @app.get('/api/candidates')
 def candidates(db: Session = Depends(get_db)):
-    return [{'id': c.id, 'name': c.name, 'category': c.category, 'locality': c.locality, 'address': c.address, 'status': c.status} for c in db.scalars(select(InstitutionCandidate).order_by(InstitutionCandidate.id.desc()))]
+    return [{'id': c.id, 'name': c.name, 'category': c.category, 'locality': c.locality,
+             'address': c.address, 'status': c.status,
+             'processing_status': c.processing_status,
+             'provenance': for_entity(db, 'candidate', c.id)}
+            for c in db.scalars(select(InstitutionCandidate).order_by(
+                InstitutionCandidate.id.desc()))]
 
 @app.post('/api/candidates/{candidate_id}/research')
 async def recheck_candidate(candidate_id:int, locality:str, db:Session=Depends(get_db)):
@@ -133,11 +207,13 @@ def as_dict(x):
     for claim in db.scalars(select(Claim).where(Claim.institution_id==x.id)):
         evidence=[]
         for item,doc in db.execute(select(Evidence,SourceDocument).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(SourceDocument,SourceDocument.id==Evidence.document_id).where(ClaimEvidence.claim_id==claim.id)):
-            evidence.append({'quotation':item.quotation,'url':doc.url})
-        claims.append({'kind':claim.kind,'status':claim.status,'evidence':evidence})
+            evidence.append({'quotation':item.quotation,'url':doc.url,
+                             'provenance':for_entity(db,'evidence',item.id)})
+        claims.append({'kind':claim.kind,'status':claim.status,'evidence':evidence,
+                       'provenance':for_entity(db,'claim',claim.id)})
     documents=db.scalars(select(SourceDocument).join(CandidateDocument,CandidateDocument.document_id==SourceDocument.id).join(CandidateInstitution,CandidateInstitution.candidate_id==CandidateDocument.candidate_id).where(CandidateInstitution.institution_id==x.id,SourceDocument.load_status=='загружен')).all()
     images=[{'document_id':d.id,'url':url,'source_url':d.url,'published_at':d.published_at.isoformat() if d.published_at else None} for d in documents for url in (d.image_urls or [])]
-    visual=[{'id':e.id,'image_url':e.image_url,'description':e.visual_description,'source_url':d.url,'status':'требует проверки'} for e,d in db.execute(select(Evidence,SourceDocument).join(SourceDocument,SourceDocument.id==Evidence.document_id).join(CandidateDocument,CandidateDocument.document_id==SourceDocument.id).join(CandidateInstitution,CandidateInstitution.candidate_id==CandidateDocument.candidate_id).where(CandidateInstitution.institution_id==x.id,Evidence.kind=='визуальное предположение модели')).all()]
+    visual=[{'id':e.id,'image_url':e.image_url,'description':e.visual_description,'source_url':d.url,'status':'требует проверки','provenance':for_entity(db,'image_evidence',e.id)} for e,d in db.execute(select(Evidence,SourceDocument).join(SourceDocument,SourceDocument.id==Evidence.document_id).join(CandidateDocument,CandidateDocument.document_id==SourceDocument.id).join(CandidateInstitution,CandidateInstitution.candidate_id==CandidateDocument.candidate_id).where(CandidateInstitution.institution_id==x.id,Evidence.kind=='визуальное предположение модели')).all()]
     return {"id":x.id,"name":x.name,"category":x.category,"category_priority":x.category_priority,"locality":x.locality,"address":x.address,"website":x.website,"description":x.description,"distance_km":x.distance_km,"freshness_status":x.freshness_status,"research_status":x.research_status,"crm_status":x.crm_status,"score":evaluation['confirmed'],"potential_score":evaluation['potential'],"score_details":evaluation['details'],"completeness":evaluation['completeness'],"claims":claims,"images":images,"visual_evidence":visual,"user_notes":x.user_notes,"checked_at":x.checked_at.isoformat() if x.checked_at else None,"contacts":[{"id":c.id,"full_name":c.full_name,"role":c.role,"phone":c.phone,"email":c.email,"source_url":c.source_url} for c in x.contacts],"sources":[{"id":s.id,"url":s.url,"title":s.title,"source_type":s.source_type,"extracted_text":s.extracted_text} for s in x.sources],"instruments":[{"id":i.id,"kind":i.kind,"confidence":i.confidence,"evidence_url":i.evidence_url,"owned_by_institution":i.owned_by_institution,"available_for_performance":i.available_for_performance} for i in x.instruments]}
 @app.get("/api/health")
 def health(): return {"status":"ok"}
@@ -173,8 +249,11 @@ async def search(body:SearchRequest, db:Session=Depends(get_db)):
     jobs=[]
     for locality in body.localities:
         task = f'Найди реально существующие учреждения: {", ".join(body.categories)}. Населённый пункт: {locality}, Московская область. Исключить: {", ".join(body.excluded_terms)}. Для каждого укажи официальное название, адрес точно как на странице, категорию, город и URL открытых первоисточников.'
-        job=ResearchJob(provider='codex',task=task,requested_locality=locality)
-        db.add(job); db.commit(); db.refresh(job); jobs.append(job.id); start_research(job.id,BASE_DIR)
+        mode = settings_service.effective()['provider_mode']
+        job=ResearchJob(provider=mode,task=task,requested_locality=locality,
+                        status=job_states.QUEUED,kind='discovery')
+        db.add(job); db.commit(); db.refresh(job); jobs.append(job.id)
+    dispatch_due(BASE_DIR)
     return {'status':'запущено','job_ids':jobs}
     run=SearchRun(parameters=body.model_dump()); db.add(run); db.commit(); db.refresh(run); log=[]; found=0; errors=0
     for query in build_queries(body.localities,body.categories,body.excluded_terms):

@@ -12,7 +12,8 @@ with SessionLocal.begin() as s:
 recover_interrupted()
 c=TestClient(app)
 jobs=c.get('/api/research-jobs').json()
-assert jobs[0]['status']=='ожидает'
+assert jobs[0]['status']=='QUEUED'
+assert jobs[0]['status_label']=='в очереди'
 assert c.get('/api/candidates').json()==[]
 """
     subprocess.run([sys.executable, '-c', script], env=env, check=True)

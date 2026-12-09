@@ -4,13 +4,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 import httpx
+from . import provenance
 from .database import SessionLocal
-from .research_models import SourceDocument, Evidence, CandidateDocument, ManualReviewTask
+from .research_models import (CandidateDocument, Evidence, ManualReviewTask,
+                              SourceDocument)
 from .source_verification import public_url, USER_AGENT
-from .codex_provider import CodexAgentProvider
+from .provider_router import ResearchProvider
 from sqlalchemy import select
 
-async def analyze_source_image(document_id: int, image_url: str, workdir: Path):
+async def analyze_source_image(document_id: int, image_url: str, workdir: Path,
+                               job_id: int | None = None):
     with SessionLocal() as db:
         doc=db.get(SourceDocument,document_id)
         if not doc or doc.load_status!='загружен' or image_url not in (doc.image_urls or []):
@@ -35,12 +38,27 @@ async def analyze_source_image(document_id: int, image_url: str, workdir: Path):
                 if len(data)>5_000_000: raise ValueError('Изображение превышает 5 МБ')
     with tempfile.TemporaryDirectory(prefix='concert-scout-image-') as tmp:
         path=Path(tmp)/('image'+suffix); path.write_bytes(data)
-        result=await CodexAgentProvider(workdir).analyze_image(path)
+        provider=ResearchProvider(workdir)
+        result=await provider.analyze_image(path)
+        method='OpenCode CLI' if provider.last_provider=='opencode' else 'Codex CLI'
     with SessionLocal.begin() as db:
+        call = provenance.create_call(
+            db, job_id=job_id, kind='image', provider=provider.last_provider or 'unknown',
+            model=provider.last_model or 'unknown',
+            prompt_version=provider.last_prompt_version, schema=provider.last_schema_version,
+            raw_response=provider.last_raw, validated=provider.last_validated,
+            validation_result=provider.last_validation_result,
+            validation_error=provider.last_validation_error)
         evidence=Evidence(document_id=document_id,kind='визуальное предположение модели',image_url=image_url,
-            visual_description=result.model_dump_json(),extraction_method='Codex CLI',model='Codex CLI: выбранная модель',confidence=0,
+            visual_description=result.model_dump_json(),extraction_method=method,
+            model=provider.last_model or method,
+            job_id=job_id, call_id=call.id, provider=provider.last_provider,
+            prompt_version=provider.last_prompt_version,
+            schema_version=provider.last_schema_version,
+            validation_result=provider.last_validation_result or 'validated',confidence=0,
             comment='Требуется ручная проверка; принадлежность и доступность инструмента не установлены.')
         db.add(evidence); db.flush()
+        provenance.record_result(db, call, 'image_evidence', evidence.id, job_id=job_id)
         existing=db.scalar(select(ManualReviewTask).where(ManualReviewTask.document_id==document_id,ManualReviewTask.candidate_id==candidate_id,ManualReviewTask.status.in_(['ожидает','отложено'])))
         if not existing:
             db.add(ManualReviewTask(document_id=document_id,candidate_id=candidate_id,reason='Визуальный анализ требует подтверждения',

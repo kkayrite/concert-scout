@@ -1,0 +1,250 @@
+"""Model provider router: Codex first, free OpenCode models as fallback.
+
+Routing is driven by durable per-provider/model state. A usage limit or a
+missing CLI is not an application error: the router marks the endpoint, tries
+the next one, and if every endpoint is blocked it raises
+``AllProvidersUnavailable`` so the job is parked in SQLite and resumed later.
+Switching a model is never assumed to create new quota; a provider-wide row
+(``model='*'``) can block every model of that provider.
+"""
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import select
+
+from . import job_states, provider_state, settings_service
+from .codex_provider import CodexAgentProvider, LLMProvider
+from .database import SessionLocal
+from .isolation import isolation_manifest
+from .opencode_provider import OpenCodeProvider
+from .provider_errors import (AllProvidersUnavailable, ProviderNotInstalled,
+                              ProviderUnavailable, QuotaExceeded, failure_reason)
+from .research_models import ProviderCall, ResearchJob
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    provider: str
+    model: str
+
+
+def selected_endpoints(settings: dict | None = None) -> list[Endpoint]:
+    settings = settings or settings_service.effective()
+    mode = settings['provider_mode']
+    result: list[Endpoint] = []
+    for item in settings['model_order']:
+        if not item.get('enabled', True):
+            continue
+        provider = item['provider']
+        if provider == 'codex' and mode in ('auto', 'codex'):
+            result.append(Endpoint('codex', item.get('model') or 'default'))
+        elif provider == 'opencode' and mode in ('auto', 'opencode'):
+            result.append(Endpoint('opencode', item['model']))
+    return result
+
+
+def _seconds_until(moment: datetime | None) -> float | None:
+    if moment is None:
+        return None
+    now = datetime.utcnow()
+    return max(0.0, (moment - now).total_seconds())
+
+
+def reset_state() -> None:
+    """Forget previous endpoint failures (tests, or after a manual fix)."""
+    provider_state.reset()
+
+
+def provider_status() -> dict:
+    settings = settings_service.effective()
+    endpoints = selected_endpoints(settings)
+    states = provider_state.snapshot()
+    state_map = {(row['provider'], row['model']): row for row in states}
+    endpoint_rows = []
+    for endpoint in endpoints:
+        row = state_map.get((endpoint.provider, endpoint.model), {})
+        group = state_map.get((endpoint.provider, '*'), {})
+        endpoint_rows.append({
+            'provider': endpoint.provider,
+            'model': endpoint.model,
+            'enabled': True,
+            'available': bool(row.get('available', True)) and bool(group.get('available', True)),
+            'group_available': bool(group.get('available', True)),
+            'last_success_at': row.get('last_success_at'),
+            'last_error': row.get('last_error') or group.get('last_error'),
+            'reason': row.get('reason') or group.get('reason'),
+            'next_allowed_at': row.get('next_allowed_at'),
+            'resumes_in_seconds': max(row.get('resumes_in_seconds', 0),
+                                      group.get('resumes_in_seconds', 0)),
+            'consecutive_errors': row.get('consecutive_errors', 0),
+            'cooldown_seconds': row.get('cooldown_seconds', 0),
+        })
+    with SessionLocal() as session:
+        pending = list(session.scalars(select(ResearchJob).where(
+            ResearchJob.status.in_(tuple(job_states.DISPATCHABLE))
+        ).order_by(ResearchJob.next_attempt_at, ResearchJob.id)).all())
+        last_call = session.scalar(select(ProviderCall).where(
+            ProviderCall.status == 'success').order_by(ProviderCall.id.desc()))
+        counts = {}
+        for job in session.scalars(select(ResearchJob)).all():
+            counts[job.status] = counts.get(job.status, 0) + 1
+    current = None
+    if last_call:
+        current = {
+            'provider': last_call.provider,
+            'model': last_call.model,
+            'job_id': last_call.job_id,
+            'finished_at': last_call.finished_at.isoformat() if last_call.finished_at else None,
+            'kind': last_call.kind,
+        }
+    reasons = [
+        {'provider': row['provider'], 'model': row['model'],
+         'reason': row['reason'], 'message': row['last_error'],
+         'next_allowed_at': row['next_allowed_at']}
+        for row in states if row['reason']
+    ]
+    return {
+        'mode': settings['provider_mode'],
+        'batch_size': settings['batch_size'],
+        'max_parallel_jobs': settings['max_parallel_jobs'],
+        'retry': {
+            'max_attempts': settings['max_attempts'],
+            'base_seconds': settings['retry_base_seconds'],
+            'max_seconds': settings['retry_max_seconds'],
+            'jitter': settings['retry_jitter'],
+        },
+        'cooldown_seconds': settings['cooldown_seconds'],
+        'current_executor': current,
+        'endpoints': endpoint_rows,
+        'groups': [row for row in states if row['group']],
+        'switch_reasons': reasons,
+        'pending_jobs': [{
+            'id': job.id, 'status': job.status,
+            'status_label': job_states.label(job.status),
+            'attempt_count': job.attempt_count,
+            'next_attempt_at': job.next_attempt_at.isoformat() if job.next_attempt_at else None,
+            'provider': job.provider, 'model': job.model,
+        } for job in pending],
+        'job_counts': counts,
+        # We never invent a remaining-quota number. Availability and reported
+        # cooldowns are the only limit information the UI may show.
+        'reported_limits': None,
+        'isolation': isolation_manifest(),
+    }
+
+
+class ResearchProvider(LLMProvider):
+    def __init__(self, workdir, codex: LLMProvider | None = None,
+                 opencode: LLMProvider | None = None):
+        self.workdir = workdir
+        self.codex = codex
+        self.opencode = opencode
+        self.last_provider: str | None = None
+        self.last_model: str | None = None
+        self.last_raw: str | None = None
+        self.last_prompt_version: str | None = None
+        self.last_schema_version: str | None = None
+        self.last_validated = False
+        self.last_validation_result: str | None = None
+        self.last_validation_error: str | None = None
+        self.last_kind: str | None = None
+
+    async def research(self, task: str):
+        return await self._call('research', task)
+
+    async def research_events(self, task: str):
+        return await self._call('research_events', task)
+
+    async def analyze_image(self, image):
+        return await self._call('analyze_image', image)
+
+    def _provider(self, endpoint: Endpoint, limit: int):
+        if endpoint.provider == 'codex':
+            provider = self.codex or CodexAgentProvider(
+                self.workdir, model=None if endpoint.model == 'default' else endpoint.model)
+        else:
+            provider = self.opencode or OpenCodeProvider(self.workdir, models=[endpoint.model])
+        if hasattr(provider, 'limit'):
+            provider.limit = limit
+        return provider
+
+    def _cooldown(self, endpoint: Endpoint, reason: str, settings: dict,
+                  retry_after: float | None) -> int:
+        if retry_after:
+            return max(1, int(retry_after))
+        if reason in ('quota', 'not_installed'):
+            return max(1, int(settings['cooldown_seconds']))
+        return max(1, int(settings['retry_base_seconds']))
+
+    async def _call(self, method: str, *args):
+        settings = settings_service.effective()
+        endpoints = selected_endpoints(settings)
+        if not endpoints:
+            raise AllProvidersUnavailable('Нет включённых моделей для выбранного режима',
+                                          'provider', settings['cooldown_seconds'])
+        failures: list[str] = []
+        earliest: datetime | None = None
+        saw_quota = False
+        for endpoint in endpoints:
+            if not provider_state.is_available(endpoint.provider, endpoint.model):
+                allowed = provider_state.next_allowed_at(endpoint.provider, endpoint.model)
+                if allowed and (earliest is None or allowed < earliest):
+                    earliest = allowed
+                failures.append(f'{endpoint.provider}/{endpoint.model}: временно недоступен')
+                continue
+            provider = self._provider(endpoint, settings['batch_size'])
+            try:
+                result = await getattr(provider, method)(*args)
+            except QuotaExceeded as exc:
+                saw_quota = True
+                reason = 'quota'
+                retry_after = getattr(exc, 'retry_after', None)
+                shared = bool(getattr(exc, 'shared', False))
+                cooldown = self._cooldown(endpoint, reason, settings, retry_after)
+                allowed = provider_state.record_failure(
+                    endpoint.provider, endpoint.model, reason, cooldown,
+                    group=shared, error=str(exc))
+                earliest = allowed if earliest is None else min(earliest, allowed)
+                failures.append(f'{endpoint.provider}/{endpoint.model}: лимит')
+                continue
+            except ProviderNotInstalled as exc:
+                cooldown = self._cooldown(endpoint, 'not_installed', settings, None)
+                allowed = provider_state.record_failure(
+                    endpoint.provider, endpoint.model, 'not_installed', cooldown,
+                    group=False, error=str(exc))
+                earliest = allowed if earliest is None else min(earliest, allowed)
+                failures.append(f'{endpoint.provider}/{endpoint.model}: CLI не найден')
+                continue
+            except ProviderUnavailable as exc:
+                reason = failure_reason(exc)
+                cooldown = self._cooldown(endpoint, reason, settings, None)
+                allowed = provider_state.record_failure(
+                    endpoint.provider, endpoint.model, reason, cooldown,
+                    group=False, error=str(exc))
+                earliest = allowed if earliest is None else min(earliest, allowed)
+                failures.append(f'{endpoint.provider}/{endpoint.model}: {reason}')
+                continue
+            else:
+                provider_state.record_success(endpoint.provider, endpoint.model)
+                self.last_provider = endpoint.provider
+                self.last_model = getattr(provider, 'last_model', None) or endpoint.model
+                self.last_raw = getattr(provider, 'last_raw', None)
+                self.last_prompt_version = getattr(provider, 'last_prompt_version', None)
+                self.last_schema_version = getattr(provider, 'last_schema_version', None)
+                self.last_validated = bool(getattr(provider, 'last_validated', False))
+                self.last_validation_result = getattr(provider, 'last_validation_result', None)
+                self.last_validation_error = getattr(provider, 'last_validation_error', None)
+                self.last_kind = getattr(provider, 'last_kind', None)
+                return result
+        retry_after = None
+        if earliest is not None:
+            retry_after = _seconds_until(earliest)
+        reason = 'quota' if saw_quota else 'provider'
+        raise AllProvidersUnavailable(
+            'Все доступные модели исчерпали лимит или недоступны: ' + ' | '.join(failures)[-1500:],
+            reason, retry_after if retry_after is not None else settings['cooldown_seconds'])
+
+
+# Backwards-compatible alias used by earlier code and tests.
+def provider_snapshot() -> dict:
+    return provider_status()
