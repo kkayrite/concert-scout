@@ -1,6 +1,8 @@
+import uuid
 from io import BytesIO
-from fastapi import FastAPI, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from pathlib import Path
+from fastapi import FastAPI, Depends, HTTPException, File, UploadFile, Form
+from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, selectinload, object_session
 from sqlalchemy import select, func
@@ -9,7 +11,7 @@ from .database import Base, engine, get_db
 from .models import Institution, Contact, Source, Instrument, SearchRun
 from .schemas import SearchRequest, InstitutionUpdate
 from .search import build_queries, discover, fetch_page, classify_instrument
-from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment, ProviderCall
+from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment, ProviderCall, ReviewAttachment
 from .research_runner import (cancel as cancel_research, dispatch_due, pause as pause_research,
                               recover_interrupted, resume as resume_research,
                               start_scheduler, stop_scheduler)
@@ -237,7 +239,10 @@ async def recheck_candidate(candidate_id:int, locality:str, db:Session=Depends(g
 @app.get('/api/manual-review')
 def manual_review(db: Session = Depends(get_db)):
     rows=db.execute(select(ManualReviewTask,InstitutionCandidate,SourceDocument).join(InstitutionCandidate,ManualReviewTask.candidate_id==InstitutionCandidate.id).join(SourceDocument,ManualReviewTask.document_id==SourceDocument.id).order_by(ManualReviewTask.id.desc())).all()
-    return [{'id':t.id,'name':c.name,'url':d.url,'reason':t.reason,'question':t.question,'potential_value':t.potential_value,'priority':t.priority,'status':t.status,'created_at':t.created_at.isoformat()} for t,c,d in rows]
+    attachments={}
+    for a in db.scalars(select(ReviewAttachment).order_by(ReviewAttachment.id)):
+        attachments.setdefault(a.task_id,[]).append({'id':a.id,'filename':a.filename,'size_bytes':a.size_bytes,'comment':a.comment,'uploaded_by':a.uploaded_by,'created_at':a.created_at.isoformat()})
+    return [{'id':t.id,'name':c.name,'url':d.url,'reason':t.reason,'question':t.question,'potential_value':t.potential_value,'priority':t.priority,'status':t.status,'created_at':t.created_at.isoformat(),'attachments':attachments.get(t.id,[])} for t,c,d in rows]
 
 @app.get('/api/source-stats')
 def source_stats(db: Session = Depends(get_db)):
@@ -276,6 +281,53 @@ def update_review(task_id:int, body:ReviewUpdate, db:Session=Depends(get_db)):
     state=db.get(SourceAssessment,task.document_id)
     if state: state.manual_review=body.status
     db.commit(); return {'status':task.status}
+
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+ALLOWED_ATTACHMENT_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.webp',
+                                 '.pdf', '.txt', '.md', '.docx'}
+
+@app.post('/api/manual-review/{task_id}/attachments')
+async def add_review_attachment(task_id: int, file: UploadFile = File(...),
+                                comment: str = Form(''), db: Session = Depends(get_db)):
+    """Прикрепить файл-доказательство к задаче ручной проверки.
+
+    Имя файла пользователя не используется для хранения: файл ложится в
+    uploads/ (вне git и вне веб-корня) под сгенерированным именем; исходное
+    имя — только для отображения. Ограничения: 10 МБ и список типов.
+    """
+    task = db.get(ManualReviewTask, task_id)
+    if not task:
+        raise HTTPException(404, 'Задача ручной проверки не найдена')
+    original = Path(file.filename or '').name
+    suffix = Path(original).suffix.lower()
+    if suffix not in ALLOWED_ATTACHMENT_EXTENSIONS:
+        raise HTTPException(422, f'Недопустимый тип вложения: {suffix or "без расширения"}')
+    dest_dir = BASE_DIR / 'uploads' / 'manual-review' / str(task_id)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    stored = dest_dir / (uuid.uuid4().hex + suffix)
+    size = 0
+    with open(stored, 'wb') as out:
+        while chunk := await file.read(1024 * 1024):
+            size += len(chunk)
+            if size > MAX_ATTACHMENT_BYTES:
+                out.close()
+                stored.unlink(missing_ok=True)
+                raise HTTPException(413, 'Размер вложения превышает 10 МБ')
+            out.write(chunk)
+    attachment = ReviewAttachment(task_id=task_id, filename=original[:250],
+                                  stored_path=str(stored),
+                                  content_type=(file.content_type or '')[:120] or None,
+                                  size_bytes=size, comment=comment[:2000] or None)
+    db.add(attachment); db.commit(); db.refresh(attachment)
+    return {'id': attachment.id, 'filename': attachment.filename,
+            'size_bytes': attachment.size_bytes, 'comment': attachment.comment}
+
+@app.get('/api/manual-review/attachments/{attachment_id}')
+def download_review_attachment(attachment_id: int, db: Session = Depends(get_db)):
+    attachment = db.get(ReviewAttachment, attachment_id)
+    if not attachment or not Path(attachment.stored_path).is_file():
+        raise HTTPException(404, 'Вложение не найдено')
+    return FileResponse(attachment.stored_path, filename=attachment.filename)
 DEFAULT_SETTINGS = {"categories":[{"name":"Библиотеки","priority":1},{"name":"Военные госпитали","priority":1},{"name":"Реабилитационные центры","priority":1},{"name":"Пансионаты для пожилых","priority":1},{"name":"Центры активного долголетия","priority":1}],"exclusions":["Дом культуры","Дворец культуры","караоке","ночной клуб","конкурс"],"weights":{"instrument":30,"classical_events":20,"external_artists":15,"audience":15,"free":10,"contact":5,"transport":5}}
 def verified_only():
     quarantined=Institution.id.in_(select(InstitutionCandidate.legacy_id).where(InstitutionCandidate.legacy_id.is_not(None)))

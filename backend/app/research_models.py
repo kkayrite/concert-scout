@@ -212,6 +212,24 @@ class ManualReviewAction(Base):
     claim_id: Mapped[int | None] = mapped_column(ForeignKey('claims.id'))
 
 
+class ReviewAttachment(Base):
+    """User file attached to a manual review task as alternative evidence.
+
+    Files live in ``uploads/`` (never in git) under a generated name; the
+    original filename is kept for display only.
+    """
+    __tablename__ = 'review_attachments'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey('manual_review_tasks.id'))
+    filename: Mapped[str] = mapped_column(String(250))
+    stored_path: Mapped[str] = mapped_column(String(500))
+    content_type: Mapped[str | None] = mapped_column(String(120))
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    comment: Mapped[str | None] = mapped_column(Text)
+    uploaded_by: Mapped[str] = mapped_column(String(40), default='пользователь')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class ResearchBacklog(Base):
     """Overflow discovered by a model but not processed in the current batch.
 
