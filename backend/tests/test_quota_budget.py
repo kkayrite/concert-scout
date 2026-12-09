@@ -25,8 +25,8 @@ from app import backlog, job_states, provider_state, provider_router, \
 from app.codex_provider import ResearchResponse
 from app.database import Base
 from app.provider_errors import AllProvidersUnavailable
-from app.research_models import (InstitutionCandidate, ResearchBacklog,
-                                 ResearchJob)
+from app.research_models import (InstitutionCandidate, ProviderCall,
+                                 ResearchBacklog, ResearchJob)
 from app.timeutil import utcnow
 
 OK_RESPONSE = ResearchResponse.model_validate({'institutions': [{
@@ -63,12 +63,21 @@ class ScriptedProvider:
 
     def __init__(self, state):
         self.state = state
+        self.last_attempt_failures = []
 
     async def research(self, task):
         self.state['research_calls'] += 1
+        self.last_attempt_failures = []
         script = self.state['script']
         item = script.pop(0) if script else OK_RESPONSE
         if isinstance(item, BaseException):
+            # Mimic what the real router exposes after a failed endpoint attempt.
+            if isinstance(item, AllProvidersUnavailable):
+                self.last_attempt_failures.append({
+                    'provider': 'codex', 'model': 'test-codex',
+                    'reason': getattr(item, 'reason', 'provider'),
+                    'error': str(item), 'retry_after': item.retry_after,
+                    'kind': 'research'})
             raise item
         return item
 
@@ -345,6 +354,52 @@ def test_router_preserves_blocked_quota_classification():
         assert ei.value.reason == 'quota', \
             'заблокированная квота должна сохранять классификацию quota'
         assert ei.value.retry_after is not None
+    finally:
+        provider_state.reset()
+
+
+def test_failed_calls_recorded_for_statistics(env):
+    """Неудачные попытки эндпоинтов попадают в ProviderCall для честной статистики."""
+    engine, factory, state = env
+    state['script'] = [quota_exc(), quota_exc(), OK_RESPONSE]
+    jid = create_job(factory)
+    run_job(jid, times=3)
+    with factory() as s:
+        rows = s.scalars(select(ProviderCall)).all()
+        errors = [r for r in rows if r.status == 'error']
+        successes = [r for r in rows if r.status == 'success']
+    assert len(errors) == 2, 'каждое неудачное ожидание квоты записано'
+    assert len(successes) == 1
+    assert all(r.error_reason == 'quota' for r in errors)
+    assert job_of(factory, jid).status == job_states.COMPLETED
+
+
+def test_router_transient_error_falls_back_and_records_attempt():
+    provider_state.reset()
+    try:
+        class CrashingCodex:
+            last_provider = 'codex'
+            last_model = 'default'
+            last_kind = 'research'
+            last_raw = None
+            last_prompt_version = None
+            last_schema_version = None
+            last_validated = False
+            last_validation_result = None
+            last_validation_error = None
+
+            async def research(self, task):
+                raise RuntimeError('Codex не завершил задачу: сбой CLI')
+
+        router = provider_router.ResearchProvider('.', codex=CrashingCodex(),
+                                                  opencode=_OkOpenCode())
+        result = asyncio.run(router.research('задание'))
+        # Временная ошибка одного провайдера не сжигает задание: fallback сработал.
+        assert router.last_provider == 'opencode'
+        assert result.institutions[0].name == 'Библиотека Возврат'
+        assert len(router.last_attempt_failures) == 1
+        assert router.last_attempt_failures[0]['reason'] == 'error'
+        assert provider_state.endpoint_reason('codex', 'default') == 'error'
     finally:
         provider_state.reset()
 

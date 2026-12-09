@@ -18,7 +18,8 @@ from . import backlog, job_states, provenance, research_context, settings_servic
 from .claims_service import add_concert_evidence, find_subject_anchor
 from .database import SessionLocal
 from .models import Institution
-from .provider_errors import AllProvidersUnavailable, ProviderUnavailable
+from .provider_errors import (AllProvidersUnavailable, ProviderUnavailable,
+                              failure_reason)
 from .provider_router import ResearchProvider
 from .research_models import (CandidateDocument, InstitutionCandidate,
                               ProviderCall, ResearchJob, SourceDocument)
@@ -90,6 +91,23 @@ def _capture(session, job_id: int, provider: ResearchProvider) -> ProviderCall:
         validated=provider.last_validated,
         validation_result=provider.last_validation_result,
         validation_error=provider.last_validation_error)
+
+
+def _record_failed_calls(session, job_id: int, provider) -> None:
+    """Persist the failed endpoint attempts of the last router call.
+
+    Honest provider statistics need failures too, not only successes: one job
+    run may fail on some endpoints and succeed (or wait) through others.
+    """
+    for attempt in getattr(provider, 'last_attempt_failures', None) or []:
+        provenance.create_call(
+            session, job_id=job_id, kind=attempt.get('kind') or 'research',
+            provider=attempt.get('provider') or 'unknown',
+            model=attempt.get('model') or 'unknown',
+            prompt_version=None, schema=None, raw_response=None,
+            validated=False, validation_result='rejected', status='error',
+            error_reason=attempt.get('reason'),
+            retry_after_seconds=attempt.get('retry_after'))
 
 
 def _remember(job: ResearchJob, **values) -> None:
@@ -276,6 +294,7 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
     with SessionLocal.begin() as session:
         job = session.get(ResearchJob, job_id)
         call = _capture(session, job_id, provider)
+        _record_failed_calls(session, job_id, provider)
         immediate, deferred = import_research(session, job, response, call=call,
                                               batch_size=batch)
         _remember(job, discovery_done=True, deferred=len(deferred),
@@ -311,6 +330,7 @@ async def _research_events(provider: ResearchProvider, job_id: int, root: int,
         with SessionLocal.begin() as session:
             job = session.get(ResearchJob, job_id)
             call = _capture(session, job_id, provider)
+            _record_failed_calls(session, job_id, provider)
             call = provenance.call_view(call)
             current = _result(job)
             immediate = response.events[:max(0, slots - used)]
@@ -448,9 +468,16 @@ async def execute_job(job_id: int, workdir: Path):
                 job.updated_at = utcnow()
         raise
     except AllProvidersUnavailable as exc:
+        if provider is not None:
+            with SessionLocal.begin() as session:
+                _record_failed_calls(session, job_id, provider)
         _park(job_id, exc)
     except ProviderUnavailable as exc:
-        _park(job_id, AllProvidersUnavailable(str(exc), 'provider'))
+        if provider is not None:
+            with SessionLocal.begin() as session:
+                _record_failed_calls(session, job_id, provider)
+        _park(job_id, AllProvidersUnavailable(
+            str(exc), failure_reason(exc), getattr(exc, 'retry_after', None)))
     except Exception as exc:
         _retry_or_fail(job_id, exc)
     finally:

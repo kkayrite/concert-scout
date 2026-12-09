@@ -149,6 +149,20 @@ class ResearchProvider(LLMProvider):
         self.last_validation_result: str | None = None
         self.last_validation_error: str | None = None
         self.last_kind: str | None = None
+        # Failed endpoint attempts of the last call (provider, model, reason,
+        # error, retry_after, kind). Recorded for honest provider statistics;
+        # a call may both fail on some endpoints and succeed on another.
+        self.last_attempt_failures: list[dict] = []
+
+    def _note_attempt_failure(self, endpoint: Endpoint, method: str, reason: str,
+                              exc: BaseException, retry_after: float | None) -> None:
+        self.last_attempt_failures.append({
+            'provider': endpoint.provider, 'model': endpoint.model,
+            'reason': reason, 'error': str(exc)[-2000:],
+            'retry_after': retry_after,
+            'kind': {'research': 'research', 'research_events': 'events',
+                     'analyze_image': 'image'}.get(method, 'research'),
+        })
 
     async def research(self, task: str):
         return await self._call('research', task)
@@ -180,6 +194,7 @@ class ResearchProvider(LLMProvider):
     async def _call(self, method: str, *args):
         settings = settings_service.effective()
         endpoints = selected_endpoints(settings)
+        self.last_attempt_failures = []
         if not endpoints:
             raise AllProvidersUnavailable('Нет включённых моделей для выбранного режима',
                                           'provider', settings['cooldown_seconds'])
@@ -217,6 +232,7 @@ class ResearchProvider(LLMProvider):
                     group=shared, error=str(exc))
                 earliest = allowed if earliest is None else min(earliest, allowed)
                 failures.append(f'{endpoint.provider}/{endpoint.model}: лимит')
+                self._note_attempt_failure(endpoint, method, reason, exc, retry_after)
                 continue
             except ProviderNotInstalled as exc:
                 cooldown = self._cooldown(endpoint, 'not_installed', settings, None)
@@ -225,6 +241,7 @@ class ResearchProvider(LLMProvider):
                     group=False, error=str(exc))
                 earliest = allowed if earliest is None else min(earliest, allowed)
                 failures.append(f'{endpoint.provider}/{endpoint.model}: CLI не найден')
+                self._note_attempt_failure(endpoint, method, 'not_installed', exc, None)
                 continue
             except ProviderUnavailable as exc:
                 reason = failure_reason(exc)
@@ -234,6 +251,7 @@ class ResearchProvider(LLMProvider):
                     group=False, error=str(exc))
                 earliest = allowed if earliest is None else min(earliest, allowed)
                 failures.append(f'{endpoint.provider}/{endpoint.model}: {reason}')
+                self._note_attempt_failure(endpoint, method, reason, exc, None)
                 continue
             except ValueError as exc:
                 # The model answered, but the answer is unusable (schema/JSON).
@@ -247,6 +265,21 @@ class ResearchProvider(LLMProvider):
                 saw_validation = True
                 failures.append(f'{endpoint.provider}/{endpoint.model}: '
                                 'невалидный ответ модели')
+                self._note_attempt_failure(endpoint, method, 'invalid_output', exc, None)
+                continue
+            except Exception as exc:
+                # Transient execution error of this endpoint (CLI crash, network,
+                # timeout): cool it down and try the next provider instead of
+                # burning the job-level retry budget. asyncio.CancelledError is
+                # a BaseException and is not caught here.
+                reason = failure_reason(exc)
+                cooldown = self._cooldown(endpoint, reason, settings, None)
+                allowed = provider_state.record_failure(
+                    endpoint.provider, endpoint.model, reason, cooldown,
+                    group=False, error=str(exc))
+                earliest = allowed if earliest is None else min(earliest, allowed)
+                failures.append(f'{endpoint.provider}/{endpoint.model}: {reason}')
+                self._note_attempt_failure(endpoint, method, reason, exc, None)
                 continue
             else:
                 provider_state.record_success(endpoint.provider, endpoint.model)

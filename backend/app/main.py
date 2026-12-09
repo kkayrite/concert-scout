@@ -9,7 +9,7 @@ from .database import Base, engine, get_db
 from .models import Institution, Contact, Source, Instrument, SearchRun
 from .schemas import SearchRequest, InstitutionUpdate
 from .search import build_queries, discover, fetch_page, classify_instrument
-from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment
+from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment, ProviderCall
 from .research_runner import (cancel as cancel_research, dispatch_due, pause as pause_research,
                               recover_interrupted, resume as resume_research,
                               start_scheduler, stop_scheduler)
@@ -134,6 +134,81 @@ def update_provider_settings(body: ProviderSettingsUpdate):
 async def stop_research(job_id: int):
     if not cancel_research(job_id): raise HTTPException(404, 'Активное задание не найдено')
     return {'status': 'отменяется'}
+
+@app.get('/api/provider-stats')
+def provider_stats(db: Session = Depends(get_db)):
+    """Честная статистика по фактическим вызовам и заданиям.
+
+    Число запусков, успехи/неудачи, длительности, найденные учреждения,
+    обработанные источники, технические повторы и ожидания квоты — всё из
+    реальных данных. Остатки лимитов не выдумываются: доступность и cooldown
+    живут в /api/provider-status.
+    """
+    calls = db.execute(select(ProviderCall.provider, ProviderCall.kind,
+                              ProviderCall.status, ProviderCall.started_at,
+                              ProviderCall.finished_at,
+                              ProviderCall.error_reason)).all()
+    by_provider: dict = {}
+    for provider, kind, status, started, finished, error_reason in calls:
+        p = by_provider.setdefault(provider, {'calls': 0, 'success': 0, 'failed': 0,
+                                              'duration_seconds': 0.0, 'kinds': {},
+                                              'error_reasons': {}})
+        p['calls'] += 1
+        if status == 'success':
+            p['success'] += 1
+        else:
+            p['failed'] += 1
+            if error_reason:
+                p['error_reasons'][error_reason] = p['error_reasons'].get(error_reason, 0) + 1
+        p['kinds'][kind] = p['kinds'].get(kind, 0) + 1
+        if started and finished:
+            p['duration_seconds'] += max(0.0, (finished - started).total_seconds())
+    provider_rows = []
+    for name in sorted(by_provider):
+        p = by_provider[name]
+        provider_rows.append({
+            'provider': name, 'calls': p['calls'], 'success': p['success'],
+            'failed': p['failed'], 'kinds': p['kinds'],
+            'error_reasons': p['error_reasons'],
+            'duration_total_seconds': round(p['duration_seconds'], 1),
+            'duration_avg_seconds': round(p['duration_seconds'] / p['calls'], 1)
+            if p['calls'] else None})
+    jobs = db.scalars(select(ResearchJob)).all()
+    job_rows: dict = {}
+    totals = {'jobs_total': len(jobs), 'discovered': 0, 'processed': 0,
+              'technical_retries': 0, 'quota_waits': 0, 'provider_switches': 0,
+              'by_status': {}}
+    for job in jobs:
+        key = job.provider or 'unknown'
+        row = job_rows.setdefault(key, {'provider': key, 'jobs': 0, 'completed': 0,
+                                        'failed': 0, 'discovered': 0, 'processed': 0,
+                                        'technical_retries': 0, 'quota_waits': 0,
+                                        'provider_switches': 0})
+        row['jobs'] += 1
+        if job.status == job_states.COMPLETED: row['completed'] += 1
+        if job.status == job_states.FAILED: row['failed'] += 1
+        row['discovered'] += job.total_discovered or 0
+        row['processed'] += job.processed_count or 0
+        row['technical_retries'] += job.technical_retries or 0
+        row['quota_waits'] += job.quota_waits or 0
+        row['provider_switches'] += job.provider_switches or 0
+        totals['discovered'] += job.total_discovered or 0
+        totals['processed'] += job.processed_count or 0
+        totals['technical_retries'] += job.technical_retries or 0
+        totals['quota_waits'] += job.quota_waits or 0
+        totals['provider_switches'] += job.provider_switches or 0
+        totals['by_status'][job.status] = totals['by_status'].get(job.status, 0) + 1
+    sources = {
+        'discovered': db.scalar(select(func.count()).select_from(SourceDocument)) or 0,
+        'loaded': db.scalar(select(func.count()).select_from(SourceDocument)
+                            .where(SourceDocument.load_status == 'загружен')) or 0,
+        'unavailable': db.scalar(select(func.count()).select_from(SourceAssessment)
+                                 .where(SourceAssessment.loading == 'ошибка')) or 0,
+    }
+    return {'providers': provider_rows,
+            'jobs_by_provider': sorted(job_rows.values(),
+                                       key=lambda item: item['provider']),
+            'jobs': totals, 'sources': sources, 'reported_limits': None}
 
 @app.post('/api/research-jobs/{job_id}/pause')
 def pause_job(job_id: int):
