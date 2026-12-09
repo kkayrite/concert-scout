@@ -1,0 +1,132 @@
+"""Conservative source loading and identity matching. Model output is never proof."""
+import hashlib
+import ipaddress
+import re
+import socket
+from datetime import datetime
+from urllib.parse import urljoin, urlsplit, urldefrag
+from urllib.robotparser import RobotFileParser
+import httpx
+from bs4 import BeautifulSoup
+from sqlalchemy import select
+from .models import Institution, Source
+from .research_models import InstitutionCandidate, CandidateDocument, CandidateInstitution, InstitutionDuplicate, SourceDocument, ManualReviewTask
+from .research_service import normalized
+
+def addresses_equivalent(first, second):
+    a,b=normalized(first),normalized(second)
+    return bool(a and b and (a==b or (min(len(a),len(b))>=12 and (a.endswith(b) or b.endswith(a)))))
+
+def category_supported(category, title):
+    """Only classify if the source itself contains a matching category marker."""
+    category, title = normalized(category), normalized(title)
+    groups = (
+        ('библиотек', ('библиотек',)),
+        ('госпитал', ('госпитал',)),
+        ('реабилитац', ('реабилитац',)),
+        ('пансионат', ('пансионат',)),
+        ('интернат', ('интернат',)),
+        ('долголети', ('долголети',)),
+        ('социальн', ('социальн',)),
+        ('музе', ('музе',)),
+        ('галере', ('галере',)),
+        ('санатор', ('санатор',)),
+        ('домучен', ('домучен',)),
+    )
+    for marker, evidence in groups:
+        if marker in category:
+            return any(term in title for term in evidence)
+    return False
+
+USER_AGENT = 'ConcertScout/0.1 (+local public source research)'
+MAX_BYTES = 2_000_000
+
+def public_url(url):
+    p = urlsplit(url)
+    if p.scheme not in ('http', 'https') or not p.hostname or p.username or p.password or p.port not in (None, 80, 443):
+        raise ValueError('Недопустимый URL источника')
+    addresses = socket.getaddrinfo(p.hostname, p.port or (443 if p.scheme == 'https' else 80), type=socket.SOCK_STREAM)
+    if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
+        raise ValueError('Источник указывает на непубличный адрес')
+    return urldefrag(url)[0]
+
+async def load_document(url):
+    url = public_url(url)
+    origin = urlsplit(url)
+    async with httpx.AsyncClient(timeout=15, follow_redirects=False, headers={'User-Agent': USER_AGENT}) as client:
+        robots_url = f'{origin.scheme}://{origin.netloc}/robots.txt'
+        robots = await client.get(robots_url)
+        if robots.status_code == 200:
+            rules = RobotFileParser(); rules.set_url(robots_url); rules.parse(robots.text.splitlines())
+            if not rules.can_fetch(USER_AGENT, url): raise ValueError('robots.txt запрещает загрузку')
+        elif robots.status_code not in (404, 410):
+            raise ValueError(f'Не удалось проверить robots.txt: HTTP {robots.status_code}')
+        async with client.stream('GET', url) as response:
+            response.raise_for_status()
+            if 'html' not in response.headers.get('content-type', '').lower():
+                raise ValueError('Источник не является HTML')
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                data.extend(chunk)
+                if len(data) > MAX_BYTES: raise ValueError('Превышен размер источника')
+            encoding = response.encoding or 'utf-8'
+        soup = BeautifulSoup(bytes(data).decode(encoding, 'replace'), 'html.parser')
+        page_title = soup.title.get_text(' ', strip=True).lower() if soup.title else ''
+        if any(s in page_title for s in ('captcha', 'капча', 'проверка безопасности', 'доступ ограничен')):
+            raise ValueError('CAPTCHA или проверка доступа: требуется ручная проверка')
+        if any(s in page_title for s in ('авторизация', 'вход в личный кабинет', 'sign in', 'login')):
+            raise ValueError('Страница требует авторизации')
+        for node in soup(['script', 'style', 'noscript']): node.decompose()
+        title = soup.title.get_text(' ', strip=True) if soup.title else None
+        text = soup.get_text(' ', strip=True)
+        return {'url':url, 'title':title, 'text':text, 'checksum':hashlib.sha256(data).hexdigest(),
+                'images':[urljoin(url, image.get('src')) for image in soup.select('img[src]')[:100]],
+                'links':[(a.get_text(' ',strip=True),urljoin(url,a.get('href'))) for a in soup.select('a[href]')[:500]]}
+
+def save_document(session, candidate, content):
+    doc = session.scalar(select(SourceDocument).where(SourceDocument.canonical_url == content['url'], SourceDocument.checksum == content['checksum']))
+    if not doc:
+        doc = SourceDocument(url=content['url'], canonical_url=content['url'], title=content['title'], text=content['text'],
+            image_urls=content['images'], checksum=content['checksum'], load_status='загружен', analysis_status='ожидает анализа')
+        session.add(doc); session.flush()
+    if not session.get(CandidateDocument, (candidate.id, doc.id)):
+        session.add(CandidateDocument(candidate_id=candidate.id, document_id=doc.id)); session.flush()
+    return doc
+
+def identify_candidate(session, candidate, doc, requested_locality):
+    """Only exact evidence; near matches and ambiguous addresses require human review."""
+    text = normalized(doc.text)
+    name = normalized(candidate.name)
+    locality = normalized(requested_locality)
+    if not name or len(name) < 12 or name not in text: return None
+    # Require the page title to identify this institution itself, not just mention it.
+    title=re.sub(r'^\s*(контакты|о нас|адрес|contacts)\s*[-–—|:]\s*','',doc.title or '',flags=re.I)
+    if not normalized(title).startswith(name): return None
+    if not locality or locality not in text or locality not in normalized(candidate.locality): return None
+    if not category_supported(candidate.category, title): return None
+    if not candidate.address or normalized(candidate.address) not in text: return None
+    same_name = [i for i in session.scalars(select(Institution).where(~Institution.id.in_(select(InstitutionDuplicate.duplicate_id)))).all()
+                 if normalized(i.name) == name and locality in normalized(i.locality)]
+    existing = [i for i in same_name if addresses_equivalent(i.address,candidate.address)]
+    if same_name and not existing:
+        candidate.status='обнаружено возможное совпадение'; candidate.possible_duplicates=[i.id for i in same_name]
+        task=session.scalar(select(ManualReviewTask).where(ManualReviewTask.candidate_id==candidate.id,ManualReviewTask.document_id==doc.id,ManualReviewTask.status.in_(['ожидает','отложено'])))
+        if not task: session.add(ManualReviewTask(candidate_id=candidate.id,document_id=doc.id,reason='Совпадает название, но адрес отличается',question='Это то же учреждение после переезда или отдельный филиал?',potential_value='Предотвращение ошибочного объединения или дубля',priority='обычный'))
+        return None
+    if len(existing) > 1:
+        candidate.status='обнаружено возможное совпадение'; return None
+    if existing and session.scalar(select(InstitutionCandidate.id).where(InstitutionCandidate.legacy_id==existing[0].id)) and not session.scalar(select(CandidateInstitution.candidate_id).where(CandidateInstitution.institution_id==existing[0].id)):
+        candidate.status='обнаружено возможное совпадение'; candidate.possible_duplicates=[existing[0].id]; return None
+    institution = existing[0] if existing else Institution(name=candidate.name, category=candidate.category,
+        locality=requested_locality, address=candidate.address, research_status='требует ручной проверки', score=0, completeness=0)
+    if not existing: session.add(institution); session.flush()
+    link=session.get(CandidateInstitution,candidate.id)
+    if link and link.institution_id!=institution.id:
+        candidate.status='обнаружено возможное совпадение'; return None
+    if not link: session.add(CandidateInstitution(candidate_id=candidate.id,institution_id=institution.id))
+    if not session.scalar(select(Source).where(Source.institution_id==institution.id, Source.url==doc.url)):
+        session.add(Source(institution_id=institution.id, url=doc.url, source_type='источник идентификации', title=doc.title, extracted_text=doc.text))
+    candidate.status = 'подтверждён' if not existing else 'объединён с существующим учреждением'
+    candidate.researched_at = datetime.utcnow()
+    session.flush()
+    return institution

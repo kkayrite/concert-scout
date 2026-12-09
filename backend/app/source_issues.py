@@ -1,0 +1,61 @@
+"""Source availability and manual review are independent of truth of claims."""
+from datetime import datetime
+from sqlalchemy import select
+from .research_models import SourceDocument, SourceAssessment, SourceAttempt, ManualReviewTask, CandidateDocument
+
+def record_success(session, doc, candidate_id, job_id):
+    state=session.get(SourceAssessment,doc.id)
+    if not state:
+        state=SourceAssessment(document_id=doc.id,attempt_count=0); session.add(state)
+    state.availability='доступен'; state.loading='загружен'; state.extraction='успешно'
+    state.last_attempt=datetime.utcnow(); state.attempt_count=(state.attempt_count or 0)+1
+    state.last_error=None; state.error_code=None
+    session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='успешно'))
+    session.flush()
+
+def record_failure(session, candidate_id, job_id, url, exc, phase='загрузка'):
+    stmt=select(SourceDocument).where(SourceDocument.url==url)
+    if phase=='анализ': stmt=stmt.where(SourceDocument.load_status=='загружен').order_by(SourceDocument.id.desc())
+    else: stmt=stmt.order_by(SourceDocument.id)
+    doc=session.scalar(stmt)
+    if not doc:
+        doc=SourceDocument(url=url,canonical_url=url,load_status='не загружен')
+        session.add(doc); session.flush()
+    if not session.get(CandidateDocument,(candidate_id,doc.id)):
+        session.add(CandidateDocument(candidate_id=candidate_id,document_id=doc.id)); session.flush()
+    state=session.get(SourceAssessment,doc.id)
+    if not state:
+        state=SourceAssessment(document_id=doc.id,attempt_count=0); session.add(state)
+    message=str(exc)[:1000]; response=getattr(exc,'response',None)
+    code=f'HTTP {response.status_code}' if response is not None else type(exc).__name__
+    limited=any(word in message.lower() for word in ('robots.txt','captcha','капча','авторизац')) or (response is not None and response.status_code in (401,403,429))
+    state.availability=('доступ ограничен' if limited else 'не установлено') if phase=='загрузка' else 'доступен'
+    state.loading='ошибка' if phase=='загрузка' else 'загружен'
+    state.extraction='ошибка' if phase=='извлечение' else ('успешно' if phase=='анализ' else 'не установлено')
+    state.analysis='ошибка' if phase=='анализ' else 'не выполнялся'
+    state.manual_review='ожидает'; state.last_attempt=datetime.utcnow(); state.attempt_count=(state.attempt_count or 0)+1
+    state.last_error=message; state.error_code=code
+    session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='ошибка',error_code=code,message=message))
+    task=session.scalar(select(ManualReviewTask).where(ManualReviewTask.document_id==doc.id,ManualReviewTask.candidate_id==candidate_id,ManualReviewTask.status.in_(['ожидает','отложено'])))
+    if not task:
+        session.add(ManualReviewTask(document_id=doc.id,candidate_id=candidate_id,reason=message,
+            question=('Откройте публикацию и проверьте, состоялся ли концерт именно в этом учреждении.' if phase=='анализ' else 'Откройте источник и проверьте, относится ли он к учреждению и содержит ли полезные подтверждённые сведения.'),
+            potential_value=('Возможно подтверждение концертной деятельности' if phase=='анализ' else 'Не установлена; проверить связь с учреждением'),priority=('высокий' if phase=='анализ' else 'обычный')))
+    session.flush()
+
+def backfill_failures(session):
+    from .research_models import ResearchJob, CandidateJobLink
+    count=0
+    for job in session.scalars(select(ResearchJob).where(ResearchJob.error.is_not(None))):
+        candidate_ids=list(session.scalars(select(CandidateJobLink.candidate_id).where(CandidateJobLink.job_id==job.id)))
+        for line in (job.error or '').splitlines():
+            url, sep, message=line.partition(': ')
+            if not sep or not url.startswith(('http://','https://')): continue
+            docs=list(session.scalars(select(SourceDocument).where(SourceDocument.url==url)))
+            for doc in docs:
+                for candidate_id in candidate_ids:
+                    if not session.get(CandidateDocument,(candidate_id,doc.id)): continue
+                    exists=session.scalar(select(SourceAttempt.id).where(SourceAttempt.document_id==doc.id, SourceAttempt.candidate_id==candidate_id, SourceAttempt.job_id==job.id))
+                    if exists: continue
+                    record_failure(session,candidate_id,job.id,url,ValueError(message)); count+=1
+    return count

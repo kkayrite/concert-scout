@@ -3,47 +3,179 @@ from io import BytesIO
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, object_session
 from sqlalchemy import select, func
 from openpyxl import Workbook
 from .database import Base, engine, get_db
 from .models import Institution, Contact, Source, Instrument, SearchRun
 from .schemas import SearchRequest, InstitutionUpdate
 from .search import build_queries, discover, fetch_page, classify_instrument
+from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment
+from .research_runner import start as start_research, cancel as cancel_research, recover_interrupted
+from .claims_service import score_claims, WEIGHTS
+from .candidate_research import research_candidate
+from .image_research import analyze_source_image
+from .config import BASE_DIR
+from pydantic import BaseModel, Field
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Concert Scout", version="0.1.0")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173","http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
+
+class ResearchRequest(BaseModel):
+    locality: str = Field(min_length=2, max_length=160)
+    task: str = Field(min_length=3, max_length=3000)
+
+class ImageRequest(BaseModel):
+    document_id: int
+    image_url: str = Field(min_length=8,max_length=2000)
+
+@app.post('/api/image-analysis')
+async def analyze_image(body: ImageRequest):
+    try:
+        return await analyze_source_image(body.document_id,body.image_url,BASE_DIR)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+
+class ReviewUpdate(BaseModel):
+    status: str
+    comment: str = Field(default='', max_length=5000)
+    criterion: str | None = None
+    decision: str | None = None
+    evidence: str = Field(default='', max_length=10000)
+
+@app.on_event('startup')
+async def recover_jobs():
+    recover_interrupted()
+    with next_db() as db:
+        ids=list(db.scalars(select(ResearchJob.id).where(ResearchJob.status=='ожидает')))
+    for job_id in ids: start_research(job_id, BASE_DIR)
+
+def next_db():
+    from .database import SessionLocal
+    return SessionLocal()
+
+@app.post('/api/research-jobs', status_code=202)
+async def new_research(body: ResearchRequest, db: Session = Depends(get_db)):
+    job = ResearchJob(provider='codex', task=body.task, requested_locality=body.locality)
+    db.add(job); db.commit(); db.refresh(job)
+    start_research(job.id, BASE_DIR)
+    return {'id': job.id, 'status': job.status}
+
+@app.get('/api/research-jobs')
+def research_jobs(db: Session = Depends(get_db)):
+    return [{'id': j.id, 'task': j.task, 'status': j.status, 'error': j.error} for j in db.scalars(select(ResearchJob).order_by(ResearchJob.id.desc()))]
+
+@app.post('/api/research-jobs/{job_id}/cancel')
+async def stop_research(job_id: int):
+    if not cancel_research(job_id): raise HTTPException(404, 'Активное задание не найдено')
+    return {'status': 'отменяется'}
+
+@app.get('/api/candidates')
+def candidates(db: Session = Depends(get_db)):
+    return [{'id': c.id, 'name': c.name, 'category': c.category, 'locality': c.locality, 'address': c.address, 'status': c.status} for c in db.scalars(select(InstitutionCandidate).order_by(InstitutionCandidate.id.desc()))]
+
+@app.post('/api/candidates/{candidate_id}/research')
+async def recheck_candidate(candidate_id:int, locality:str, db:Session=Depends(get_db)):
+    if not db.get(InstitutionCandidate,candidate_id): raise HTTPException(404,'Кандидат не найден')
+    return await research_candidate(candidate_id,locality)
+
+@app.get('/api/manual-review')
+def manual_review(db: Session = Depends(get_db)):
+    rows=db.execute(select(ManualReviewTask,InstitutionCandidate,SourceDocument).join(InstitutionCandidate,ManualReviewTask.candidate_id==InstitutionCandidate.id).join(SourceDocument,ManualReviewTask.document_id==SourceDocument.id).order_by(ManualReviewTask.id.desc())).all()
+    return [{'id':t.id,'name':c.name,'url':d.url,'reason':t.reason,'question':t.question,'potential_value':t.potential_value,'priority':t.priority,'status':t.status,'created_at':t.created_at.isoformat()} for t,c,d in rows]
+
+@app.get('/api/source-stats')
+def source_stats(db: Session = Depends(get_db)):
+    total=db.scalar(select(func.count(func.distinct(SourceDocument.canonical_url))).where(SourceDocument.source_type!='ручная проверка')) or 0
+    successful=db.scalar(select(func.count(func.distinct(SourceDocument.canonical_url))).where(SourceDocument.load_status=='загружен',SourceDocument.source_type!='ручная проверка')) or 0
+    unavailable=db.scalar(select(func.count(func.distinct(SourceDocument.canonical_url))).join(SourceAssessment,SourceAssessment.document_id==SourceDocument.id).where(SourceAssessment.loading=='ошибка')) or 0
+    return {'discovered':total,'processed':successful,'unavailable':unavailable,
+            'retry_pending':0,
+            'manual_pending':db.scalar(select(func.count()).select_from(ManualReviewTask).where(ManualReviewTask.status.in_(['ожидает','отложено']))) or 0,
+            'manual_done':db.scalar(select(func.count()).select_from(ManualReviewTask).where(ManualReviewTask.status=='выполнено')) or 0}
+
+@app.patch('/api/manual-review/{task_id}')
+def update_review(task_id:int, body:ReviewUpdate, db:Session=Depends(get_db)):
+    task=db.get(ManualReviewTask,task_id)
+    if not task: raise HTTPException(404,'Задача не найдена')
+    if body.status not in ('ожидает','отложено','выполнено','окончательно недоступен'): raise HTTPException(422,'Недопустимый статус')
+    claim_id=None
+    if body.decision:
+        allowed=set(WEIGHTS)|{'concert_history','instrument_ownership','instrument_condition','instrument_tuned','instrument_available'}
+        if body.decision not in ('подтверждено','опровергнуто','не установлено') or body.criterion not in allowed:
+            raise HTTPException(422,'Недопустимое утверждение')
+        if not body.evidence.strip(): raise HTTPException(422,'Укажите основание ручного решения')
+        link=db.get(CandidateInstitution,task.candidate_id)
+        if not link: raise HTTPException(409,'Учреждение ещё не идентифицировано')
+        doc=SourceDocument(url=f'manual:review:{task.id}',canonical_url=f'manual:review:{task.id}',title='Ручная проверка',text=body.evidence,load_status='загружен',source_type='ручная проверка')
+        db.add(doc); db.flush()
+        claim=Claim(institution_id=link.institution_id,kind=body.criterion,value={'exists':body.decision=='подтверждено'},status=body.decision,confidence=1,method='ручная проверка',comment=body.comment,manually_confirmed=True)
+        db.add(claim); db.flush()
+        claim_id=claim.id
+        evidence=Evidence(document_id=doc.id,kind='ручная проверка',quotation=body.evidence,extraction_method='пользователь',confidence=1)
+        db.add(evidence); db.flush()
+        relation={'подтверждено':'подтверждает','опровергнуто':'опровергает','не установлено':'недостаточно для вывода'}[body.decision]
+        db.add(ClaimEvidence(claim_id=claim.id,evidence_id=evidence.id,relation=relation))
+    task.status=body.status; task.comment=body.comment; task.updated_at=datetime.utcnow()
+    db.add(ManualReviewAction(task_id=task.id,status=body.status,decision=body.decision,criterion=body.criterion,comment=body.comment,claim_id=claim_id))
+    state=db.get(SourceAssessment,task.document_id)
+    if state: state.manual_review=body.status
+    db.commit(); return {'status':task.status}
 DEFAULT_SETTINGS = {"categories":[{"name":"Библиотеки","priority":1},{"name":"Военные госпитали","priority":1},{"name":"Реабилитационные центры","priority":1},{"name":"Пансионаты для пожилых","priority":1},{"name":"Центры активного долголетия","priority":1}],"exclusions":["Дом культуры","Дворец культуры","караоке","ночной клуб","конкурс"],"weights":{"instrument":30,"classical_events":20,"external_artists":15,"audience":15,"free":10,"contact":5,"transport":5}}
+def verified_only():
+    quarantined=Institution.id.in_(select(InstitutionCandidate.legacy_id).where(InstitutionCandidate.legacy_id.is_not(None)))
+    confirmed=Institution.id.in_(select(CandidateInstitution.institution_id))
+    return ((~quarantined | confirmed) & ~Institution.id.in_(select(InstitutionDuplicate.duplicate_id)))
 def as_dict(x):
-    return {"id":x.id,"name":x.name,"category":x.category,"category_priority":x.category_priority,"locality":x.locality,"address":x.address,"website":x.website,"description":x.description,"distance_km":x.distance_km,"freshness_status":x.freshness_status,"research_status":x.research_status,"crm_status":x.crm_status,"score":x.score,"completeness":x.completeness,"user_notes":x.user_notes,"checked_at":x.checked_at.isoformat() if x.checked_at else None,"contacts":[{"id":c.id,"full_name":c.full_name,"role":c.role,"phone":c.phone,"email":c.email,"source_url":c.source_url} for c in x.contacts],"sources":[{"id":s.id,"url":s.url,"title":s.title,"source_type":s.source_type,"extracted_text":s.extracted_text} for s in x.sources],"instruments":[{"id":i.id,"kind":i.kind,"confidence":i.confidence,"evidence_url":i.evidence_url,"owned_by_institution":i.owned_by_institution,"available_for_performance":i.available_for_performance} for i in x.instruments]}
+    db=object_session(x); evaluation=score_claims(db,x.id)
+    claims=[]
+    for claim in db.scalars(select(Claim).where(Claim.institution_id==x.id)):
+        evidence=[]
+        for item,doc in db.execute(select(Evidence,SourceDocument).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(SourceDocument,SourceDocument.id==Evidence.document_id).where(ClaimEvidence.claim_id==claim.id)):
+            evidence.append({'quotation':item.quotation,'url':doc.url})
+        claims.append({'kind':claim.kind,'status':claim.status,'evidence':evidence})
+    documents=db.scalars(select(SourceDocument).join(CandidateDocument,CandidateDocument.document_id==SourceDocument.id).join(CandidateInstitution,CandidateInstitution.candidate_id==CandidateDocument.candidate_id).where(CandidateInstitution.institution_id==x.id,SourceDocument.load_status=='загружен')).all()
+    images=[{'document_id':d.id,'url':url,'source_url':d.url,'published_at':d.published_at.isoformat() if d.published_at else None} for d in documents for url in (d.image_urls or [])]
+    visual=[{'id':e.id,'image_url':e.image_url,'description':e.visual_description,'source_url':d.url,'status':'требует проверки'} for e,d in db.execute(select(Evidence,SourceDocument).join(SourceDocument,SourceDocument.id==Evidence.document_id).join(CandidateDocument,CandidateDocument.document_id==SourceDocument.id).join(CandidateInstitution,CandidateInstitution.candidate_id==CandidateDocument.candidate_id).where(CandidateInstitution.institution_id==x.id,Evidence.kind=='визуальное предположение модели')).all()]
+    return {"id":x.id,"name":x.name,"category":x.category,"category_priority":x.category_priority,"locality":x.locality,"address":x.address,"website":x.website,"description":x.description,"distance_km":x.distance_km,"freshness_status":x.freshness_status,"research_status":x.research_status,"crm_status":x.crm_status,"score":evaluation['confirmed'],"potential_score":evaluation['potential'],"score_details":evaluation['details'],"completeness":evaluation['completeness'],"claims":claims,"images":images,"visual_evidence":visual,"user_notes":x.user_notes,"checked_at":x.checked_at.isoformat() if x.checked_at else None,"contacts":[{"id":c.id,"full_name":c.full_name,"role":c.role,"phone":c.phone,"email":c.email,"source_url":c.source_url} for c in x.contacts],"sources":[{"id":s.id,"url":s.url,"title":s.title,"source_type":s.source_type,"extracted_text":s.extracted_text} for s in x.sources],"instruments":[{"id":i.id,"kind":i.kind,"confidence":i.confidence,"evidence_url":i.evidence_url,"owned_by_institution":i.owned_by_institution,"available_for_performance":i.available_for_performance} for i in x.instruments]}
 @app.get("/api/health")
 def health(): return {"status":"ok"}
 @app.get("/api/settings")
 def settings(): return DEFAULT_SETTINGS
 @app.get("/api/dashboard")
 def dashboard(db: Session = Depends(get_db)):
-    total=db.scalar(select(func.count()).select_from(Institution)) or 0
-    return {"total":total,"promising":db.scalar(select(func.count()).select_from(Institution).where(Institution.score>=50)) or 0,"with_acoustic":db.scalar(select(func.count()).select_from(Instrument).where(Instrument.kind.in_(["акустический рояль","акустическое пианино"]))) or 0,"needs_review":db.scalar(select(func.count()).select_from(Institution).where(Institution.research_status=="требует ручной проверки")) or 0,"negotiating":db.scalar(select(func.count()).select_from(Institution).where(Institution.crm_status=="ведутся переговоры")) or 0,"agreed":db.scalar(select(func.count()).select_from(Institution).where(Institution.crm_status=="получено согласие")) or 0}
+    items=db.scalars(select(Institution).where(verified_only())).all()
+    evaluations={i.id:score_claims(db,i.id) for i in items}
+    return {'total':len(items),'promising':sum(evaluations[i.id]['confirmed']>=50 for i in items),
+            'with_acoustic':sum(any(d['criterion']=='acoustic_instrument' and d['points']>0 for d in evaluations[i.id]['details']) for i in items),
+            'needs_review':sum(i.research_status=='требует ручной проверки' for i in items),
+            'negotiating':sum(i.crm_status=='ведутся переговоры' for i in items), 'agreed':sum(i.crm_status=='получено согласие' for i in items)}
 @app.get("/api/institutions")
 def list_institutions(q:str="", category:str="", db: Session=Depends(get_db)):
-    stmt=select(Institution).options(selectinload(Institution.contacts),selectinload(Institution.sources),selectinload(Institution.instruments)).order_by(Institution.score.desc(),Institution.name)
+    stmt=select(Institution).where(verified_only()).options(selectinload(Institution.contacts),selectinload(Institution.sources),selectinload(Institution.instruments)).order_by(Institution.score.desc(),Institution.name)
     if q: stmt=stmt.where(Institution.name.ilike(f"%{q}%"))
     if category: stmt=stmt.where(Institution.category==category)
     return [as_dict(x) for x in db.scalars(stmt).all()]
 @app.get("/api/institutions/{item_id}")
 def institution(item_id:int, db:Session=Depends(get_db)):
-    x=db.scalar(select(Institution).options(selectinload(Institution.contacts),selectinload(Institution.sources),selectinload(Institution.instruments)).where(Institution.id==item_id))
+    x=db.scalar(select(Institution).options(selectinload(Institution.contacts),selectinload(Institution.sources),selectinload(Institution.instruments)).where(Institution.id==item_id,verified_only()))
     if not x: raise HTTPException(404,"Учреждение не найдено")
     return as_dict(x)
 @app.patch("/api/institutions/{item_id}")
 def update_institution(item_id:int, body:InstitutionUpdate, db:Session=Depends(get_db)):
-    x=db.get(Institution,item_id)
+    x=db.scalar(select(Institution).where(Institution.id==item_id,verified_only()))
     if not x: raise HTTPException(404,"Учреждение не найдено")
     for k,v in body.model_dump(exclude_none=True).items(): setattr(x,k,v)
     db.commit(); return {"ok":True}
 @app.post("/api/search")
 async def search(body:SearchRequest, db:Session=Depends(get_db)):
+    jobs=[]
+    for locality in body.localities:
+        task = f'Найди реально существующие учреждения: {", ".join(body.categories)}. Населённый пункт: {locality}, Московская область. Исключить: {", ".join(body.excluded_terms)}. Для каждого укажи официальное название, адрес точно как на странице, категорию, город и URL открытых первоисточников.'
+        job=ResearchJob(provider='codex',task=task,requested_locality=locality)
+        db.add(job); db.commit(); db.refresh(job); jobs.append(job.id); start_research(job.id,BASE_DIR)
+    return {'status':'запущено','job_ids':jobs}
     run=SearchRun(parameters=body.model_dump()); db.add(run); db.commit(); db.refresh(run); log=[]; found=0; errors=0
     for query in build_queries(body.localities,body.categories,body.excluded_terms):
         try:
@@ -72,7 +204,16 @@ def runs(db:Session=Depends(get_db)):
     return [{"id":x.id,"started_at":x.started_at.isoformat(),"status":x.status,"found_count":x.found_count,"errors":x.errors,"log":x.log} for x in db.scalars(select(SearchRun).order_by(SearchRun.id.desc())).all()]
 @app.get("/api/export.xlsx")
 def export_xlsx(db:Session=Depends(get_db)):
-    book=Workbook(); sheet=book.active; sheet.title="Площадки"; sheet.append(["Название","Город","Категория","Адрес","Сайт","Рейтинг","Полнота","Статус переговоров"])
-    for x in db.scalars(select(Institution).order_by(Institution.name)): sheet.append([x.name,x.locality,x.category,x.address,x.website,x.score,x.completeness,x.crm_status])
+    if not db.scalar(select(func.count()).select_from(Institution).where(verified_only())):
+        raise HTTPException(404, "Реестр пуст: нет данных для экспорта")
+    book=Workbook(); sheet=book.active; sheet.title="Площадки"; sheet.append(["Название","Город","Категория","Адрес","Сайт","Контакты","Источники","Подтверждённый рейтинг","Полнота","Статус переговоров"])
+    def safe(value):
+        return "'"+value if isinstance(value,str) and value.lstrip().startswith(('=','+','-','@')) else value
+    for x in db.scalars(select(Institution).where(verified_only()).order_by(Institution.name)):
+        scores=score_claims(db,x.id)
+        contacts='; '.join(filter(None,[v for c in x.contacts for v in (c.phone,c.email)]))
+        evidence_urls=db.scalars(select(SourceDocument.url).join(Evidence,Evidence.document_id==SourceDocument.id).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(Claim,Claim.id==ClaimEvidence.claim_id).where(Claim.institution_id==x.id)).all()
+        sources='; '.join(dict.fromkeys([s.url for s in x.sources]+list(evidence_urls)))
+        sheet.append([safe(v) for v in [x.name,x.locality,x.category,x.address,x.website,contacts,sources,scores['confirmed'],scores['completeness'],x.crm_status]])
     data=BytesIO(); book.save(data); data.seek(0)
     return StreamingResponse(data,media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":"attachment; filename=concert-scout.xlsx"})

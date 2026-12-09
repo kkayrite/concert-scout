@@ -1,0 +1,63 @@
+"""Claims can only be supported by an exact passage from a fetched document."""
+import re
+from datetime import datetime
+from sqlalchemy import select
+from .research_models import Claim, Evidence, ClaimEvidence, SourceDocument
+from .research_service import normalized
+
+def find_subject_anchor(name, quotation):
+    words=re.findall(r'[а-яёa-z]+', name.lower())
+    passage=normalized(quotation)
+    for word in words:
+        root=normalized(word)[:7]
+        if len(root)>=6 and not root.startswith('библиот') and root in passage:
+            return root
+    return None
+
+def add_concert_evidence(session, institution, doc, quotation, subject_anchor):
+    if doc.load_status != 'загружен' or not doc.text or quotation not in doc.text:
+        raise ValueError('Цитата отсутствует в загруженном источнике')
+    passage = normalized(quotation)
+    if len(subject_anchor) < 6 or normalized(subject_anchor) not in passage or normalized(subject_anchor) not in normalized(institution.name):
+        raise ValueError('Фрагмент не привязан к учреждению')
+    if normalized(institution.locality) not in passage:
+        raise ValueError('География не подтверждена фрагментом')
+    if 'концерт' not in passage or not any(stem in passage for stem in ('состоял', 'прош', 'провел', 'представили')):
+        raise ValueError('Фрагмент не подтверждает проведённый концерт')
+    claim = session.scalar(select(Claim).where(Claim.institution_id==institution.id, Claim.kind=='concert_history'))
+    if not claim:
+        claim=Claim(institution_id=institution.id, kind='concert_history', value={'exists':True}, status='подтверждено', confidence=1.0, checked_at=datetime.utcnow(), method='проверка цитаты')
+        session.add(claim); session.flush()
+    # Preserve manual decisions; contradictory automatic evidence requires review.
+    elif claim.manually_confirmed and claim.status != 'подтверждено':
+        conflict=session.scalar(select(Claim).where(Claim.institution_id==institution.id, Claim.kind=='concert_history', Claim.status=='противоречивые сведения', Claim.manually_confirmed==False))
+        if not conflict:
+            conflict=Claim(institution_id=institution.id, kind='concert_history', value={'exists':True}, status='противоречивые сведения', confidence=1.0, checked_at=datetime.utcnow(), method='проверка цитаты', comment='Противоречит ручному решению; требуется проверка')
+            session.add(conflict); session.flush()
+        claim=conflict
+    # Identical republished excerpts are one proof, even when URLs differ.
+    evidence = session.scalar(select(Evidence).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(Claim,Claim.id==ClaimEvidence.claim_id).where(Claim.institution_id==institution.id, Evidence.quotation==quotation))
+    if not evidence: evidence = session.scalar(select(Evidence).where(Evidence.document_id==doc.id, Evidence.quotation==quotation))
+    if not evidence:
+        evidence=Evidence(document_id=doc.id, kind='текст', quotation=quotation, extraction_method='проверка цитаты', confidence=1.0)
+        session.add(evidence); session.flush()
+    if not session.get(ClaimEvidence,(claim.id,evidence.id)):
+        session.add(ClaimEvidence(claim_id=claim.id,evidence_id=evidence.id,relation='подтверждает'))
+    session.flush()
+    return claim
+
+WEIGHTS={'acoustic_instrument':30,'classical_events':20,'external_artists':15,'audience':15,'free':10,'contact':5,'transport':5}
+def score_claims(session, institution_id):
+    claims=list(session.scalars(select(Claim).where(Claim.institution_id==institution_id)))
+    earned=0; known=0; details=[]
+    for kind,weight in WEIGHTS.items():
+        eligible=[x for x in claims if x.kind==kind]
+        manual=[x for x in eligible if x.manually_confirmed]
+        claim=max(manual or eligible,key=lambda x:x.id) if eligible else None
+        links=list(session.scalars(select(ClaimEvidence).where(ClaimEvidence.claim_id==claim.id))) if claim else []
+        confirmed=bool(claim and claim.status=='подтверждено' and any(x.relation=='подтверждает' for x in links) and claim.value.get('exists') is True)
+        refuted=bool(claim and claim.status=='опровергнуто' and any(x.relation=='опровергает' for x in links))
+        if confirmed or refuted: known+=weight
+        points=weight if confirmed else 0; earned+=points
+        details.append({'criterion':kind,'status':claim.status if claim else 'не установлено','points':points,'evidence_ids':[x.evidence_id for x in links]})
+    return {'confirmed':earned,'potential':min(100,earned+100-known),'completeness':known,'details':details}
