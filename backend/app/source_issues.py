@@ -1,7 +1,50 @@
 """Source availability and manual review are independent of truth of claims."""
-from sqlalchemy import select
-from .research_models import SourceDocument, SourceAssessment, SourceAttempt, ManualReviewTask, CandidateDocument
+from sqlalchemy import or_, select
+from .research_models import (SourceDocument, SourceAssessment, SourceAttempt,
+                              ManualReviewTask, ManualReviewAction,
+                              CandidateDocument)
 from .timeutil import utcnow
+
+# States that may be closed automatically: not yet decided by a human.
+OPEN_TASK_STATES = ('ожидает', 'отложено')
+
+
+def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
+                     comment: str) -> int:
+    """Close pending review tasks that lost relevance (alternative evidence).
+
+    Sufficient alternative confirmation is: the institution was confirmed by
+    an exact match with a loaded source (``candidate_id``), or the previously
+    unavailable source became loadable and was fetched (``canonical_url``).
+    Manual decisions are never overwritten — only tasks in open states are
+    closed, and every closure is recorded as history (ManualReviewAction).
+    Returns the number of closed tasks.
+    """
+    conditions = []
+    if candidate_id is not None:
+        conditions.append(ManualReviewTask.candidate_id == candidate_id)
+    if canonical_url is not None:
+        conditions.append(ManualReviewTask.document_id.in_(
+            select(SourceDocument.id).where(
+                SourceDocument.canonical_url == canonical_url)))
+    if not conditions:
+        return 0
+    tasks = session.scalars(
+        select(ManualReviewTask).where(
+            ManualReviewTask.status.in_(OPEN_TASK_STATES), or_(*conditions))
+    ).all()
+    closed = 0
+    for task in tasks:
+        task.status = 'выполнено'
+        task.comment = f'{task.comment}; {comment}' if task.comment else comment
+        task.updated_at = utcnow()
+        session.add(ManualReviewAction(task_id=task.id, status='выполнено',
+                                       criterion='автоматическое закрытие',
+                                       comment=comment))
+        closed += 1
+    if closed:
+        session.flush()
+    return closed
 
 def record_success(session, doc, candidate_id, job_id):
     state=session.get(SourceAssessment,doc.id)

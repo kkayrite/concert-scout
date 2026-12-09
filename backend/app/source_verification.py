@@ -11,6 +11,7 @@ from sqlalchemy import select
 from .models import Institution, Source
 from .research_models import InstitutionCandidate, CandidateDocument, CandidateInstitution, InstitutionDuplicate, SourceDocument, ManualReviewTask
 from .research_service import normalized
+from .source_issues import auto_close_tasks
 from .timeutil import utcnow
 
 def addresses_equivalent(first, second):
@@ -91,6 +92,11 @@ def save_document(session, candidate, content):
         session.add(doc); session.flush()
     if not session.get(CandidateDocument, (candidate.id, doc.id)):
         session.add(CandidateDocument(candidate_id=candidate.id, document_id=doc.id)); session.flush()
+    if doc.load_status == 'загружен':
+        # Источник стал доступен: утратившие актуальность задачи по этому URL
+        # закрываются автоматически, решение человека не переписывается.
+        auto_close_tasks(session, canonical_url=doc.canonical_url,
+                         comment='Закрыто автоматически: источник стал доступен и загружен.')
     return doc
 
 def identify_candidate(session, candidate, doc, requested_locality):
@@ -128,5 +134,10 @@ def identify_candidate(session, candidate, doc, requested_locality):
         session.add(Source(institution_id=institution.id, url=doc.url, source_type='источник идентификации', title=doc.title, extracted_text=doc.text))
     candidate.status = 'подтверждён' if not existing else 'объединён с существующим учреждением'
     candidate.researched_at = utcnow()
+    # Точное совпадение с загруженным источником — достаточное альтернативное
+    # подтверждение: открытые задачи по кандидату и источнику закрываются.
+    auto_close_tasks(session, candidate_id=candidate.id,
+                     canonical_url=doc.canonical_url,
+                     comment='Закрыто автоматически: учреждение подтверждено точным совпадением с загруженным источником.')
     session.flush()
     return institution
