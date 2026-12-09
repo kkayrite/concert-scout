@@ -1,0 +1,40 @@
+# Секреты и локальные настройки доступа
+.env
+.env.local
+*.pem
+*credentials*
+
+# База данных и кэш поиска — локальное состояние, не источник
+*.db
+*.sqlite
+*.sqlite3
+
+# Зависимости: разворачиваются из requirements.txt / package.json
+backend/.deps/
+backend/.venv/
+venv/
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Python артефакты
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Логи и временные файлы
+*.log
+tmp/
+out/
+
+# IDE и Windows
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Личные заметки для восстановления контекста
+HELP.md
