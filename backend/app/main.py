@@ -15,6 +15,7 @@ from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitu
 from .research_runner import (cancel as cancel_research, dispatch_due, pause as pause_research,
                               recover_interrupted, resume as resume_research,
                               start_scheduler, stop_scheduler)
+from .provider_errors import ProviderUnavailable
 from .provider_router import provider_status
 from . import job_states, settings_service
 from .provenance import for_entity
@@ -48,6 +49,9 @@ async def analyze_image(body: ImageRequest):
         return await analyze_source_image(body.document_id,body.image_url,BASE_DIR,body.job_id)
     except ValueError as exc:
         raise HTTPException(422,str(exc))
+    except ProviderUnavailable as exc:
+        # Недоступность провайдера — честный 503, а не 500 и не «результат».
+        raise HTTPException(503,f'Провайдер анализа изображений недоступен: {exc}')
 
 class ReviewUpdate(BaseModel):
     status: str
