@@ -15,6 +15,9 @@ _ADDITIVE = {
         'next_attempt_at': 'DATETIME',
         'total_discovered': 'INTEGER DEFAULT 0',
         'processed_count': 'INTEGER DEFAULT 0',
+        'technical_retries': 'INTEGER DEFAULT 0',
+        'quota_waits': 'INTEGER DEFAULT 0',
+        'provider_switches': 'INTEGER DEFAULT 0',
     },
     'institution_candidates': {
         'processing_status': "VARCHAR(40) DEFAULT 'ожидает обработки'",

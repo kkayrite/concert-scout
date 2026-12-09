@@ -47,6 +47,16 @@ def is_available(provider: str, model: str, now: datetime | None = None) -> bool
     return True
 
 
+def endpoint_reason(provider: str, model: str) -> str | None:
+    """Why the endpoint is currently blocked (model row first, then group)."""
+    with SessionLocal() as session:
+        for key in (model, GROUP):
+            row = _get(session, provider, key)
+            if row and row.unavailable_reason:
+                return row.unavailable_reason
+    return None
+
+
 def next_allowed_at(provider: str, model: str) -> datetime | None:
     ensure_table()
     with SessionLocal() as session:

@@ -227,7 +227,7 @@ async def _drain_candidates(provider: ResearchProvider, job_id: int, root: int,
             for institution_id, name, locality, cid in identified:
                 result = _add_identified(result, institution_id, name, locality, cid)
             job.processed_count = (job.processed_count or 0) + 1
-            _remember(job, identified=result['identified'])
+            _remember(job, identified=result.get('identified', []))
             row = session.get(backlog.ResearchBacklog, row_id)
             if row:
                 backlog.mark_processed(session, row, '; '.join(problems) if problems else None)
@@ -280,8 +280,7 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
                                               batch_size=batch)
         _remember(job, discovery_done=True, deferred=len(deferred),
                   discovery_call_id=call.id)
-        job.provider = provider.last_provider or job.provider
-        job.model = provider.last_model
+        _note_provider(job, provider)
         job.total_discovered = len(response.institutions)
     used = 0
     for candidate_id in immediate:
@@ -328,8 +327,7 @@ async def _research_events(provider: ResearchProvider, job_id: int, root: int,
                 current['events_done'].append(institution_id)
             _remember(job, events_done=current['events_done'],
                       events_call_id=call.id)
-            job.provider = provider.last_provider or job.provider
-            job.model = provider.last_model
+            _note_provider(job, provider)
         for event in immediate:
             try:
                 await _process_event(job_id, event.model_dump(mode='json'), institution_id,
@@ -381,6 +379,9 @@ async def execute_job(job_id: int, workdir: Path):
             if not job or job.status not in job_states.DISPATCHABLE:
                 return
             job.status = job_states.RUNNING
+            # Фактическая попытка выполнения (не технические повторы и не
+            # ожидание квоты/провайдера — они считаются отдельно).
+            job.attempt_count = (job.attempt_count or 0) + 1
             job.updated_at = utcnow()
             kind = job.kind
             task = job.task
@@ -424,8 +425,8 @@ async def execute_job(job_id: int, workdir: Path):
             with SessionLocal.begin() as session:
                 job = session.get(ResearchJob, job_id)
                 job.status = job_states.PARTIALLY_COMPLETED
-                job.provider = (provider.last_provider if provider else None) or job.provider
-                job.model = (provider.last_model if provider else None) or job.model
+                if provider:
+                    _note_provider(job, provider)
                 job.error = ('Остаток перенесён в очередь; продолжение — задание '
                              f'#{child_id}.' + ('\n' + '\n'.join(failures)[-MAX_ERROR_CHARS:]
                                                 if failures else ''))
@@ -433,8 +434,8 @@ async def execute_job(job_id: int, workdir: Path):
         else:
             with SessionLocal.begin() as session:
                 job = session.get(ResearchJob, job_id)
-                job.provider = (provider.last_provider if provider else None) or job.provider
-                job.model = (provider.last_model if provider else None) or job.model
+                if provider:
+                    _note_provider(job, provider)
                 job.error = '\n'.join(failures)[-MAX_ERROR_CHARS:] if failures else None
                 job.status = (job_states.PARTIALLY_COMPLETED if failures
                               else job_states.COMPLETED)
@@ -457,44 +458,89 @@ async def execute_job(job_id: int, workdir: Path):
 
 
 def _park(job_id: int, exc: AllProvidersUnavailable) -> None:
+    """Park a job while providers are unavailable, WITHOUT burning the retry budget.
+
+    Exhausted quota and provider unavailability are temporary resource states.
+    The job stays in WAITING_QUOTA / WAITING_PROVIDER and resumes automatically
+    when the allowed moment passes (including after a restart). It never moves
+    to FAILED because of waiting duration or the number of availability checks;
+    manual cancel and pause remain available. Quota waits count separately
+    (``quota_waits``) and use a capped exponential backoff honouring Retry-After,
+    so there is no aggressive infinite polling.
+    """
     settings = settings_service.effective()
     with SessionLocal.begin() as session:
         job = session.get(ResearchJob, job_id)
         if not job:
             return
-        attempt = (job.attempt_count or 0) + 1
-        if attempt > settings['max_attempts']:
-            job.status = job_states.FAILED
-            job.error = f'Провайдер недоступен после {attempt - 1} попыток: {exc}'
-            job.updated_at = utcnow()
-            return
-        delay = _backoff(settings, attempt, exc.retry_after)
-        job.attempt_count = attempt
+        reason = getattr(exc, 'reason', 'provider')
+        retry_after = max(0.0, exc.retry_after or 0)
+        if reason == 'quota':
+            job.quota_waits = (job.quota_waits or 0) + 1
+            exponent = min((job.quota_waits or 1) - 1, 16)
+            delay = min(settings['retry_base_seconds'] * 2 ** exponent,
+                        settings['retry_max_seconds'])
+            delay = max(delay, retry_after)
+            job.status = job_states.WAITING_QUOTA
+            job.error = (f'Ожидание восстановления лимита '
+                         f'(цикл {job.quota_waits}): {exc}')[-MAX_ERROR_CHARS:]
+        else:
+            # Temporary unavailability, unusable model answers, or no enabled
+            # providers at all: wait for the earliest allowed moment, floored
+            # by the retry base so the scheduler stays idle between checks.
+            delay = max(retry_after,
+                        min(settings['retry_base_seconds'],
+                            settings['retry_max_seconds']))
+            job.status = job_states.WAITING_PROVIDER
+            job.error = f'Ожидание доступного провайдера: {exc}'[-MAX_ERROR_CHARS:]
         job.next_attempt_at = utcnow() + timedelta(seconds=delay)
-        job.status = (job_states.WAITING_QUOTA if exc.reason == 'quota'
-                      else job_states.WAITING_PROVIDER)
-        job.error = str(exc)[-MAX_ERROR_CHARS:]
         job.updated_at = utcnow()
 
 
+# Programming defects do not disappear on retry — fail the job immediately.
+PERMANENT_ERRORS = (TypeError, AttributeError, NameError, UnboundLocalError,
+                    ImportError, SyntaxError, NotImplementedError)
+
+
 def _retry_or_fail(job_id: int, exc: Exception) -> None:
+    """Technical retries with a bounded budget; permanent defects fail at once.
+
+    Only transient execution errors and data-validation errors consume
+    ``technical_retries``. Quota waits and provider unavailability are parked
+    elsewhere (_park) and do not touch this budget.
+    """
     settings = settings_service.effective()
     with SessionLocal.begin() as session:
         job = session.get(ResearchJob, job_id)
         if not job:
             return
-        attempt = (job.attempt_count or 0) + 1
-        if attempt > settings['max_attempts']:
+        if isinstance(exc, PERMANENT_ERRORS):
+            job.status = job_states.FAILED
+            job.error = (f'Неисправимая ошибка задания: {type(exc).__name__}: '
+                         f'{exc}')[-MAX_ERROR_CHARS:]
+            job.updated_at = utcnow()
+            return
+        job.technical_retries = (job.technical_retries or 0) + 1
+        if job.technical_retries > settings['max_attempts']:
             job.status = job_states.FAILED
             job.error = f'{type(exc).__name__}: {exc}'[-MAX_ERROR_CHARS:]
             job.updated_at = utcnow()
             return
-        delay = _backoff(settings, attempt)
-        job.attempt_count = attempt
+        delay = _backoff(settings, job.technical_retries)
         job.next_attempt_at = utcnow() + timedelta(seconds=delay)
         job.status = job_states.RETRY_SCHEDULED
         job.error = f'{type(exc).__name__}: {exc}'[-MAX_ERROR_CHARS:]
         job.updated_at = utcnow()
+
+
+def _note_provider(job: ResearchJob, provider) -> None:
+    """Record the effective provider/model and count actual provider switches."""
+    new_provider = getattr(provider, 'last_provider', None)
+    if new_provider and job.provider and new_provider != job.provider:
+        job.provider_switches = (job.provider_switches or 0) + 1
+    if new_provider:
+        job.provider = new_provider
+    job.model = getattr(provider, 'last_model', None) or job.model
 
 
 def dispatch_due(workdir: Path, now: datetime | None = None,

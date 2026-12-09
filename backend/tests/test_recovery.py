@@ -44,7 +44,10 @@ def test_unavailable_provider_parks_waiting_not_failed(tmp_path, monkeypatch):
         assert job.status == job_states.WAITING_PROVIDER
         assert job.status != job_states.FAILED, \
             'недоступность провайдера — ожидание, а не окончательная ошибка'
-        assert job.attempt_count == 1
+        # Ожидание не расходует ни бюджет попыток, ни бюджет технических повторов.
+        assert job.attempt_count == 0
+        assert job.technical_retries == 0
+        assert job.quota_waits == 0
         assert job.next_attempt_at is not None
 
 
@@ -57,6 +60,8 @@ def test_quota_parks_waiting_quota(tmp_path, monkeypatch):
         job = s.get(ResearchJob, jid)
         assert job.status == job_states.WAITING_QUOTA
         assert job.status != job_states.FAILED
+        assert job.quota_waits == 1, 'ожидание квоты считается отдельно'
+        assert job.technical_retries == 0
 
 
 def test_waiting_queue_survives_restart(tmp_path):

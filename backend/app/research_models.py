@@ -140,7 +140,14 @@ class ResearchJob(Base):
     status: Mapped[str] = mapped_column(String(60), default='QUEUED')
     kind: Mapped[str] = mapped_column(String(40), default='discovery')
     parent_job_id: Mapped[int | None] = mapped_column(Integer)
+    # Фактические попытки выполнения (инкремент при переходе в RUNNING).
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Независимые счётчики: ожидание квоты и недоступность провайдера —
+    # временные состояния ресурсов, они НЕ расходуют бюджет технических
+    # повторов и не переводят задание в FAILED.
+    technical_retries: Mapped[int] = mapped_column(Integer, default=0)
+    quota_waits: Mapped[int] = mapped_column(Integer, default=0)
+    provider_switches: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime)
     total_discovered: Mapped[int] = mapped_column(Integer, default=0)
     processed_count: Mapped[int] = mapped_column(Integer, default=0)

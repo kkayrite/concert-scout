@@ -186,11 +186,21 @@ class ResearchProvider(LLMProvider):
         failures: list[str] = []
         earliest: datetime | None = None
         saw_quota = False
+        saw_validation = False
         for endpoint in endpoints:
             if not provider_state.is_available(endpoint.provider, endpoint.model):
                 allowed = provider_state.next_allowed_at(endpoint.provider, endpoint.model)
                 if allowed and (earliest is None or allowed < earliest):
                     earliest = allowed
+                # Keep the classification of a still-blocked endpoint: a quota
+                # cooldown must keep the job in WAITING_QUOTA, not degrade to
+                # a generic provider wait.
+                blocked_reason = provider_state.endpoint_reason(endpoint.provider,
+                                                                endpoint.model)
+                if blocked_reason == 'quota':
+                    saw_quota = True
+                elif blocked_reason == 'invalid_output':
+                    saw_validation = True
                 failures.append(f'{endpoint.provider}/{endpoint.model}: временно недоступен')
                 continue
             provider = self._provider(endpoint, settings['batch_size'])
@@ -225,6 +235,19 @@ class ResearchProvider(LLMProvider):
                 earliest = allowed if earliest is None else min(earliest, allowed)
                 failures.append(f'{endpoint.provider}/{endpoint.model}: {reason}')
                 continue
+            except ValueError as exc:
+                # The model answered, but the answer is unusable (schema/JSON).
+                # That is a model-level defect: cool this endpoint down briefly
+                # and try the next one, instead of burning job retry budget.
+                cooldown = max(1, int(settings['retry_base_seconds']))
+                allowed = provider_state.record_failure(
+                    endpoint.provider, endpoint.model, 'invalid_output', cooldown,
+                    group=False, error=str(exc))
+                earliest = allowed if earliest is None else min(earliest, allowed)
+                saw_validation = True
+                failures.append(f'{endpoint.provider}/{endpoint.model}: '
+                                'невалидный ответ модели')
+                continue
             else:
                 provider_state.record_success(endpoint.provider, endpoint.model)
                 self.last_provider = endpoint.provider
@@ -240,7 +263,10 @@ class ResearchProvider(LLMProvider):
         retry_after = None
         if earliest is not None:
             retry_after = _seconds_until(earliest)
-        reason = 'quota' if saw_quota else 'provider'
+        # Situational taxonomy: exhausted quota vs. unusable model answers vs.
+        # temporary unavailability / no enabled providers.
+        reason = ('quota' if saw_quota else
+                  'validation' if saw_validation else 'provider')
         raise AllProvidersUnavailable(
             'Все доступные модели исчерпали лимит или недоступны: ' + ' | '.join(failures)[-1500:],
             reason, retry_after if retry_after is not None else settings['cooldown_seconds'])
