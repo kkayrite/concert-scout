@@ -55,7 +55,8 @@ function App(){
     </form>
   </div>:<p>Статус провайдеров недоступен.</p>}</section>
   <section><h2>Задания</h2>{jobs.length?jobs.map(j=><div key={j.id}>
-    <p>#{j.id}: {j.status_label||j.status} · попыток: {j.attempt_count??0} · тех.повторов: {j.technical_retries??0} · ожиданий квоты: {j.quota_waits??0} · переключений: {j.provider_switches??0}{j.next_attempt_at?` · следующая попытка ${j.next_attempt_at}`:''}{j.error&&<details><summary>Подробности</summary><pre>{j.error}</pre></details>}</p>
+    <p>#{j.id}: {j.status_label||j.status} · попыток: {j.attempt_count??0} · тех.повторов: {j.technical_retries??0} · ожиданий квоты: {j.quota_waits??0} · переключений: {j.provider_switches??0}{j.next_attempt_at?` · следующая попытка ${j.next_attempt_at}`:''}</p>
+    {j.error&&<details><summary>Подробности</summary><pre>{j.error}</pre></details>}
     {!TERMINAL.has(j.status)&&<p><button disabled={busy} onClick={()=>act(j.id,'pause')}>Пауза</button>{' '}{j.status==='PAUSED'&&<><button disabled={busy} onClick={()=>act(j.id,'resume')}>Продолжить</button>{' '}</>}<button disabled={busy} onClick={()=>act(j.id,'cancel')}>Отменить</button></p>}
   </div>):<p>Поиск ещё не запускался.</p>}</section>
   <section><h2>Статистика</h2>{provStats?<div>
