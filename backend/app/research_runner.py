@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
-from . import backlog, job_states, provenance, settings_service
+from . import backlog, job_states, provenance, research_context, settings_service
 from .claims_service import add_concert_evidence, find_subject_anchor
 from .database import SessionLocal
 from .models import Institution
@@ -268,7 +268,11 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
     with SessionLocal() as session:
         job = session.get(ResearchJob, job_id)
         task = job.task
-    response = await provider.research(task)
+        # Shared research memory: give the agent the relevant prior results
+        # (bounded, scoped to the locality) so it neither repeats nor loses them.
+        context = research_context.build_research_context(session, job)
+    prompt = research_context.compose_prompt(task, context)
+    response = await provider.research(prompt)
     with SessionLocal.begin() as session:
         job = session.get(ResearchJob, job_id)
         call = _capture(session, job_id, provider)
