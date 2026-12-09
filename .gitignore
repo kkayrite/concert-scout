@@ -1,54 +1,244 @@
-# Секреты и локальные настройки доступа
+# .gitignore — Concert Scout
+# Правило: в репозитории только источник. Локальное состояние (база, кеш поиска,
+# исследования, вложения, учётные данные) живёт на машине владельца и не коммитится.
+# Исключения для нужных проекту файлов собраны в разделе «Точечные исключения» внизу.
+
+# ==========================================
+# Python: окружения, артефакты сборки, кеши
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+build/
+.venv/
+venv/
+env/
+ENV/
+# Локальный набор зависимостей без virtualenv: разворачивается из requirements.txt
+backend/.deps/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.manifest
+*.spec
+pip-log.txt
+pip-delete-this-directory.txt
+
+# ==========================================
+# Node.js / Vite
+# ==========================================
+node_modules/
+dist/
+.vite/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.lerna-cache/
+.cache/
+
+# ==========================================
+# Секреты, токены, файлы авторизации
+# Роль .env.example — единственный хранимый шаблон конфигурации.
+# ==========================================
 .env
-.env.local
+.env.*
+!.env.example
+!.env.template
 *.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.cer
+*.der
+id_rsa*
+id_ed25519*
+known_hosts
+*.token
+*.oauth
+.netrc
+_netrc
+credentials.json
 *credentials*
+secrets.json
+secrets/
+auth.json
+token.json
+accounts.json
+*.kdbx
+vault*
 
-# База данных и кэш поиска — локальное состояние, не источник
+# ==========================================
+# AI-агенты: учётные данные, сессии, локальное состояние
+# Codex: каталог целиком локальный — auth.json, sessions, history, логи.
+# Безопасных проектных настроек в .codex нет, исключений не сделано намеренно.
+# ==========================================
+.codex/
+codex-home/
+# OpenCode: игнорируем всё содержимое, но точечно разрешаем каталог агентов
+# (см. «Точечные исключения»: agents/*.md — описания прав, без ключей и сессий).
+.opencode/*
+.opencode/**/auth.json
+.opencode/**/storage/
+.opencode/**/sessions/
+.opencode/**/log/
+.ai/
+.cursor/
+.windsurf/
+.claude/
+
+# ==========================================
+# SQLite: рабочие базы и служебные файлы движка
+# Итоги WAL/SHM/journal появляются у живой БД во время работы поиска.
+# ==========================================
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.db.lock
 *.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
-# Резервные копии базы перед миграцией: содержат собранные контакты площадок
-*.db.*
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.dbf
+
+# ==========================================
+# Резервные копии баз и всего проекта
+# concert_scout.db.pre-research-*.bak содержат собранные контакты площадок.
+# ==========================================
 *.bak
-
-# Промежуточный снимок исследовательской работы: новее рабочее дерево, сам
-# research-work — копия его же файлов на шаг назад (см. WORK_STATUS.md)
-research-work/
-
-# Резервные копии всего проекта и точечные правки, сохранённые патчами
+*.backup
+*.orig
+*.rej
+*.swp
+*.swo
+*~
 *.tar
 *.tar.gz
 *.tgz
 *.zip
+*.7z
+*.rar
 *.patch
+*.diff
+backups/
 
-# Зависимости: разворачиваются из requirements.txt / package.json
-backend/.deps/
-backend/.venv/
-venv/
-node_modules/
-frontend/dist/
-frontend/.vite/
-*.tsbuildinfo
+# ==========================================
+# Результаты исследований и промежуточные данные поиска
+# research-work — копия рабочего дерева на шаг назад (см. WORK_STATUS.md).
+# ==========================================
+research-work/
+research/
+results/
+raw_responses/
+snapshots/
+page_cache/
+pages/
+saved-pages/
+*.cached.html
+image_cache/
+imagecache/
+.cache-search/
+*.research.json
+tmp-*.json
+snapshot-*.json
+*-result.json
+*-response.json
 
-# Python артефакты
-__pycache__/
-*.pyc
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-
-# Логи и временные файлы
-*.log
+# ==========================================
+# Приложение: локальное состояние рантайма
+# ==========================================
+logs/
+runtime/
+run/
+pids/
+uploads/
+attachments/
+downloads/
+exports/
+cache/
 tmp/
+temp/
 out/
+*.log
+*.pid
+*.lock.tmp
+screenshots/
+manual-review/
+crm/
+*.crm.json
+contacts_export*
 
-# IDE и Windows
-.vscode/
+# ==========================================
+# Выгрузки и отчёты, генерируемые приложением
+# Экспорт создаётся эндпоинтом /api/export.xlsx в рантайме, поэтому не хранится.
+# Обезличенные фикстуры возвращаются в раздел исключений ниже.
+# ==========================================
+*.xlsx
+*.xls
+*.csv
+*.tsv
+*.parquet
+
+# ==========================================
+# Локальные пользовательские настройки
+# ==========================================
+*.local
+*.user
+config.local.*
+settings.local.json
+*.code-workspace
+.history/
+
+# ==========================================
+# IDE и ОС
+# ==========================================
 .idea/
+.vscode/
 Thumbs.db
-desktop.ini
+[Dd]esktop.ini
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+.fuse_hidden*
 
-# Личные заметки для восстановления контекста
+# Личные заметки для восстановления контекста (соглашение всего пространства)
 HELP.md
+
+# ==========================================
+# Точечные исключения: то, что должно оставаться в репозитории
+# Порядок важен: Git применяет последнее совпавшее правило.
+# ==========================================
+
+# Описания агентов OpenCode — права и ограничения, без ключей и истории сессий.
+# Нужны для разработки fallback-провайдера (см. README, OPENCODE_AGENT).
+!.opencode/agents/
+!.opencode/agents/**
+
+# Шаблоны конфигурации и JSON-схемы проекта.
+!.env.example
+!.env.template
+!backend/app/image_schema.json
+
+# Обезличенные тестовые фикстуры и статические ресурсы фронтенда:
+# разрешены даже под бланкетными правилами *.csv / *.xlsx / dist.
+!backend/tests/fixtures/
+!backend/tests/fixtures/**
+!frontend/public/
+!frontend/public/**
