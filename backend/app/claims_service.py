@@ -1,10 +1,10 @@
 """Claims can only be supported by an exact passage from a fetched document."""
 import re
-from datetime import datetime
 from sqlalchemy import select
 from . import provenance
 from .research_models import Claim, Evidence, ClaimEvidence, ProviderCall, SourceDocument
 from .research_service import normalized
+from .timeutil import utcnow
 
 def find_subject_anchor(name, quotation):
     words=re.findall(r'[а-яёa-z]+', name.lower())
@@ -33,7 +33,7 @@ def add_concert_evidence(session, institution, doc, quotation, subject_anchor,
     validation_result = 'validated'
     claim = session.scalar(select(Claim).where(Claim.institution_id==institution.id, Claim.kind=='concert_history'))
     if not claim:
-        claim=Claim(institution_id=institution.id, kind='concert_history', value={'exists':True}, status='подтверждено', confidence=1.0, checked_at=datetime.utcnow(), method='проверка цитаты',
+        claim=Claim(institution_id=institution.id, kind='concert_history', value={'exists':True}, status='подтверждено', confidence=1.0, checked_at=utcnow(), method='проверка цитаты',
                     job_id=job_id, call_id=call.id if call else None, provider=provider, model=model,
                     prompt_version=prompt_version, schema_version=schema_version,
                     validation_result=validation_result)
@@ -43,7 +43,7 @@ def add_concert_evidence(session, institution, doc, quotation, subject_anchor,
     elif claim.manually_confirmed and claim.status != 'подтверждено':
         conflict=session.scalar(select(Claim).where(Claim.institution_id==institution.id, Claim.kind=='concert_history', Claim.status=='противоречивые сведения', Claim.manually_confirmed==False))
         if not conflict:
-            conflict=Claim(institution_id=institution.id, kind='concert_history', value={'exists':True}, status='противоречивые сведения', confidence=1.0, checked_at=datetime.utcnow(), method='проверка цитаты', comment='Противоречит ручному решению; требуется проверка')
+            conflict=Claim(institution_id=institution.id, kind='concert_history', value={'exists':True}, status='противоречивые сведения', confidence=1.0, checked_at=utcnow(), method='проверка цитаты', comment='Противоречит ручному решению; требуется проверка')
             session.add(conflict); session.flush()
         claim=conflict
     # Identical republished excerpts are one proof, even when URLs differ.

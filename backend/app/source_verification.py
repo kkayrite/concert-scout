@@ -3,7 +3,6 @@ import hashlib
 import ipaddress
 import re
 import socket
-from datetime import datetime
 from urllib.parse import urljoin, urlsplit, urldefrag
 from urllib.robotparser import RobotFileParser
 import httpx
@@ -12,6 +11,7 @@ from sqlalchemy import select
 from .models import Institution, Source
 from .research_models import InstitutionCandidate, CandidateDocument, CandidateInstitution, InstitutionDuplicate, SourceDocument, ManualReviewTask
 from .research_service import normalized
+from .timeutil import utcnow
 
 def addresses_equivalent(first, second):
     a,b=normalized(first),normalized(second)
@@ -127,6 +127,6 @@ def identify_candidate(session, candidate, doc, requested_locality):
     if not session.scalar(select(Source).where(Source.institution_id==institution.id, Source.url==doc.url)):
         session.add(Source(institution_id=institution.id, url=doc.url, source_type='источник идентификации', title=doc.title, extracted_text=doc.text))
     candidate.status = 'подтверждён' if not existing else 'объединён с существующим учреждением'
-    candidate.researched_at = datetime.utcnow()
+    candidate.researched_at = utcnow()
     session.flush()
     return institution

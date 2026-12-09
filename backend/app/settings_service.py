@@ -4,13 +4,12 @@ Environment variables provide the defaults. The operator can change the mode,
 model order, batch size, concurrency, retry policy and cooldown from the UI;
 those overrides survive a restart because they live in ``app_settings``.
 """
-from datetime import datetime
-
 from sqlalchemy import select
 
 from . import config
 from .database import Base, SessionLocal, engine
 from .research_models import AppSetting
+from .timeutil import utcnow
 
 PROVIDER_MODES = ('auto', 'codex', 'opencode')
 
@@ -141,10 +140,10 @@ def update(patch: dict) -> dict:
         for key, value in coerced.items():
             row = session.get(AppSetting, key)
             if row is None:
-                session.add(AppSetting(key=key, value=value, updated_at=datetime.utcnow()))
+                session.add(AppSetting(key=key, value=value, updated_at=utcnow()))
             else:
                 row.value = value
-                row.updated_at = datetime.utcnow()
+                row.updated_at = utcnow()
     return effective()
 
 

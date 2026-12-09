@@ -1,14 +1,14 @@
 """Source availability and manual review are independent of truth of claims."""
-from datetime import datetime
 from sqlalchemy import select
 from .research_models import SourceDocument, SourceAssessment, SourceAttempt, ManualReviewTask, CandidateDocument
+from .timeutil import utcnow
 
 def record_success(session, doc, candidate_id, job_id):
     state=session.get(SourceAssessment,doc.id)
     if not state:
         state=SourceAssessment(document_id=doc.id,attempt_count=0); session.add(state)
     state.availability='доступен'; state.loading='загружен'; state.extraction='успешно'
-    state.last_attempt=datetime.utcnow(); state.attempt_count=(state.attempt_count or 0)+1
+    state.last_attempt=utcnow(); state.attempt_count=(state.attempt_count or 0)+1
     state.last_error=None; state.error_code=None
     session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='успешно'))
     session.flush()
@@ -33,7 +33,7 @@ def record_failure(session, candidate_id, job_id, url, exc, phase='загруз�
     state.loading='ошибка' if phase=='загрузка' else 'загружен'
     state.extraction='ошибка' if phase=='извлечение' else ('успешно' if phase=='анализ' else 'не установлено')
     state.analysis='ошибка' if phase=='анализ' else 'не выполнялся'
-    state.manual_review='ожидает'; state.last_attempt=datetime.utcnow(); state.attempt_count=(state.attempt_count or 0)+1
+    state.manual_review='ожидает'; state.last_attempt=utcnow(); state.attempt_count=(state.attempt_count or 0)+1
     state.last_error=message; state.error_code=code
     session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='ошибка',error_code=code,message=message))
     task=session.scalar(select(ManualReviewTask).where(ManualReviewTask.document_id==doc.id,ManualReviewTask.candidate_id==candidate_id,ManualReviewTask.status.in_(['ожидает','отложено'])))

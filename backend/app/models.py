@@ -2,6 +2,7 @@ from datetime import datetime
 from sqlalchemy import String, Text, Integer, Float, Boolean, DateTime, ForeignKey, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
+from .timeutil import utcnow
 
 class Institution(Base):
     __tablename__ = "institutions"
@@ -17,7 +18,7 @@ class Institution(Base):
     website: Mapped[str | None] = mapped_column(String(1000))
     description: Mapped[str | None] = mapped_column(Text)
     distance_km: Mapped[float | None] = mapped_column(Float)
-    discovered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     freshness_status: Mapped[str] = mapped_column(String(40), default="не установлено")
     research_status: Mapped[str] = mapped_column(String(60), default="ожидает исследования")
@@ -31,11 +32,11 @@ class Institution(Base):
 class Contact(Base):
     __tablename__ = "contacts"
     id: Mapped[int] = mapped_column(primary_key=True); institution_id: Mapped[int] = mapped_column(ForeignKey("institutions.id"))
-    full_name: Mapped[str | None] = mapped_column(String(250)); role: Mapped[str | None] = mapped_column(String(250)); phone: Mapped[str | None] = mapped_column(String(100)); email: Mapped[str | None] = mapped_column(String(250)); source_url: Mapped[str | None] = mapped_column(String(1000)); checked_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow); is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
+    full_name: Mapped[str | None] = mapped_column(String(250)); role: Mapped[str | None] = mapped_column(String(250)); phone: Mapped[str | None] = mapped_column(String(100)); email: Mapped[str | None] = mapped_column(String(250)); source_url: Mapped[str | None] = mapped_column(String(1000)); checked_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow); is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
     institution = relationship("Institution", back_populates="contacts")
 class Source(Base):
     __tablename__ = "sources"
-    id: Mapped[int] = mapped_column(primary_key=True); institution_id: Mapped[int] = mapped_column(ForeignKey("institutions.id")); url: Mapped[str] = mapped_column(String(1000)); source_type: Mapped[str] = mapped_column(String(60)); title: Mapped[str | None] = mapped_column(String(500)); published_at: Mapped[datetime | None] = mapped_column(DateTime); fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow); extracted_text: Mapped[str | None] = mapped_column(Text); availability: Mapped[str] = mapped_column(String(40), default="доступен")
+    id: Mapped[int] = mapped_column(primary_key=True); institution_id: Mapped[int] = mapped_column(ForeignKey("institutions.id")); url: Mapped[str] = mapped_column(String(1000)); source_type: Mapped[str] = mapped_column(String(60)); title: Mapped[str | None] = mapped_column(String(500)); published_at: Mapped[datetime | None] = mapped_column(DateTime); fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow); extracted_text: Mapped[str | None] = mapped_column(Text); availability: Mapped[str] = mapped_column(String(40), default="доступен")
     institution = relationship("Institution", back_populates="sources")
 class Instrument(Base):
     __tablename__ = "instruments"
@@ -43,4 +44,4 @@ class Instrument(Base):
     institution = relationship("Institution", back_populates="instruments")
 class SearchRun(Base):
     __tablename__ = "search_runs"
-    id: Mapped[int] = mapped_column(primary_key=True); parameters: Mapped[dict] = mapped_column(JSON); started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow); finished_at: Mapped[datetime | None] = mapped_column(DateTime); status: Mapped[str] = mapped_column(String(30), default="running"); found_count: Mapped[int] = mapped_column(Integer, default=0); updated_count: Mapped[int] = mapped_column(Integer, default=0); processed_sources: Mapped[int] = mapped_column(Integer, default=0); errors: Mapped[int] = mapped_column(Integer, default=0); log: Mapped[str] = mapped_column(Text, default="")
+    id: Mapped[int] = mapped_column(primary_key=True); parameters: Mapped[dict] = mapped_column(JSON); started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow); finished_at: Mapped[datetime | None] = mapped_column(DateTime); status: Mapped[str] = mapped_column(String(30), default="running"); found_count: Mapped[int] = mapped_column(Integer, default=0); updated_count: Mapped[int] = mapped_column(Integer, default=0); processed_sources: Mapped[int] = mapped_column(Integer, default=0); errors: Mapped[int] = mapped_column(Integer, default=0); log: Mapped[str] = mapped_column(Text, default="")

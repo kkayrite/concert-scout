@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from .database import Base, engine
 from .research_models import ProviderCall, ResultProvenance
+from .timeutil import utcnow
 
 
 def ensure_tables() -> None:
@@ -39,7 +40,7 @@ def create_call(session, *, job_id: int | None, kind: str, provider: str,
     ensure_tables()
     call = ProviderCall(
         job_id=job_id, kind=kind, provider=provider, model=model,
-        started_at=started_at or datetime.utcnow(), finished_at=datetime.utcnow(),
+        started_at=started_at or utcnow(), finished_at=utcnow(),
         prompt_version=prompt_version, schema_version=schema,
         raw_response=(raw_response or '')[:1_000_000] or None,
         validated=bool(validated),
@@ -83,7 +84,7 @@ def record_result(session, call: ProviderCall | None, entity_type: str,
         entity_id=entity_id,
         provider=call.provider,
         model=call.model,
-        executed_at=call.finished_at or datetime.utcnow(),
+        executed_at=call.finished_at or utcnow(),
         prompt_version=call.prompt_version,
         schema_version=call.schema_version,
         validated=call.validated if validated is None else bool(validated),

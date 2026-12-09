@@ -13,6 +13,7 @@ from datetime import datetime
 from sqlalchemy import select
 
 from . import job_states, provider_state, settings_service
+from .timeutil import as_utc, utcnow
 from .codex_provider import CodexAgentProvider, LLMProvider
 from .database import SessionLocal
 from .isolation import isolation_manifest
@@ -46,8 +47,8 @@ def selected_endpoints(settings: dict | None = None) -> list[Endpoint]:
 def _seconds_until(moment: datetime | None) -> float | None:
     if moment is None:
         return None
-    now = datetime.utcnow()
-    return max(0.0, (moment - now).total_seconds())
+    now = utcnow()
+    return max(0.0, (as_utc(moment) - now).total_seconds())
 
 
 def reset_state() -> None:

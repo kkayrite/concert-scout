@@ -1,4 +1,3 @@
-from datetime import datetime
 from io import BytesIO
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -20,14 +19,17 @@ from .provenance import for_entity
 from .claims_service import score_claims, WEIGHTS
 from .candidate_research import research_candidate
 from .image_research import analyze_source_image
-from .config import BASE_DIR
+from .config import BASE_DIR, CORS_ORIGINS
+from .timeutil import utcnow
 from pydantic import BaseModel, Field
 
 Base.metadata.create_all(bind=engine)
 from .schema_migration import upgrade as upgrade_schema
 upgrade_schema()
 app = FastAPI(title="Concert Scout", version="0.1.0")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173","http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
+# CORS_ORIGINS comes from the environment (.env or process variables) so the
+# API stays reachable from dev-server proxies and alternative test ports.
+app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"])
 
 class ResearchRequest(BaseModel):
     locality: str = Field(min_length=2, max_length=160)
@@ -191,7 +193,7 @@ def update_review(task_id:int, body:ReviewUpdate, db:Session=Depends(get_db)):
         db.add(evidence); db.flush()
         relation={'подтверждено':'подтверждает','опровергнуто':'опровергает','не установлено':'недостаточно для вывода'}[body.decision]
         db.add(ClaimEvidence(claim_id=claim.id,evidence_id=evidence.id,relation=relation))
-    task.status=body.status; task.comment=body.comment; task.updated_at=datetime.utcnow()
+    task.status=body.status; task.comment=body.comment; task.updated_at=utcnow()
     db.add(ManualReviewAction(task_id=task.id,status=body.status,decision=body.decision,criterion=body.criterion,comment=body.comment,claim_id=claim_id))
     state=db.get(SourceAssessment,task.document_id)
     if state: state.manual_review=body.status
@@ -268,7 +270,7 @@ async def search(body:SearchRequest, db:Session=Depends(get_db)):
                 db.add(item); db.flush(); db.add(Source(institution_id=item.id,url=result["url"],source_type="поисковая выдача",title=title,extracted_text=result["text"])); found+=1
                 try:
                     text,emails,phones=await fetch_page(result["url"])
-                    db.add(Source(institution_id=item.id,url=result["url"],source_type="страница учреждения",title=title,extracted_text=text)); item.checked_at=datetime.utcnow(); item.completeness=30
+                    db.add(Source(institution_id=item.id,url=result["url"],source_type="страница учреждения",title=title,extracted_text=text)); item.checked_at=utcnow(); item.completeness=30
                     for email in emails[:3]: db.add(Contact(institution_id=item.id,email=email,source_url=result["url"],is_primary=True))
                     for phone in phones[:2]: db.add(Contact(institution_id=item.id,phone=phone,source_url=result["url"]))
                     kind,confidence=classify_instrument(text)
@@ -276,7 +278,7 @@ async def search(body:SearchRequest, db:Session=Depends(get_db)):
                 except Exception as exc: log.append(f"Страница недоступна: {result['url']}: {type(exc).__name__}")
             db.commit()
         except Exception as exc: errors+=1; log.append(f"Запрос не выполнен: {query}: {type(exc).__name__}")
-    run.status="completed"; run.finished_at=datetime.utcnow(); run.found_count=found; run.errors=errors; run.log="\n".join(log); db.commit()
+    run.status="completed"; run.finished_at=utcnow(); run.found_count=found; run.errors=errors; run.log="\n".join(log); db.commit()
     return {"run_id":run.id,"found":found,"errors":errors,"log":log}
 @app.get("/api/search-runs")
 def runs(db:Session=Depends(get_db)):

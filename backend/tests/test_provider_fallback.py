@@ -84,7 +84,16 @@ def test_router_switches_to_opencode_after_quota():
     asyncio.run(second.research('второе'))
     assert codex.calls == 1, 'Codex должен оставаться отключённым на время cooldown'
     assert second.last_provider == 'opencode'
-    assert provider_router.provider_status()['codex']['blocked'] is True
+    # The durable provider state marks Codex unavailable for the cooldown and
+    # records why, so a restarted router reads the same blocked state from SQLite.
+    status = provider_router.provider_status()
+    codex_rows = [e for e in status['endpoints'] if e['provider'] == 'codex']
+    assert codex_rows, 'статус провайдеров должен содержать эндпоинт Codex'
+    assert all(e['available'] is False for e in codex_rows), \
+        'Codex должен быть помечен недоступным на время cooldown'
+    assert any(r['provider'] == 'codex' and r['reason'] == 'quota'
+               for r in status['switch_reasons']), \
+        'причина переключения на OpenCode — исчерпанный лимит Codex'
     provider_router.reset_state()
 
 

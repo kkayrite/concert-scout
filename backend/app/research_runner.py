@@ -25,6 +25,7 @@ from .research_models import (CandidateDocument, InstitutionCandidate,
 from .research_service import import_research, normalized
 from .source_issues import record_failure, record_success
 from .source_verification import identify_candidate, load_document, save_document
+from .timeutil import utcnow
 
 _active: dict[int, asyncio.Task] = {}
 _scheduler_task: asyncio.Task | None = None
@@ -72,8 +73,8 @@ def recover_interrupted() -> int:
             if job.status == job_states.RUNNING:
                 job.status = job_states.QUEUED
                 job.error = 'Возобновлено после перезапуска'
-                job.next_attempt_at = datetime.utcnow()
-                job.updated_at = datetime.utcnow()
+                job.next_attempt_at = utcnow()
+                job.updated_at = utcnow()
                 recovered += 1
     return recovered
 
@@ -159,7 +160,7 @@ async def _process_candidate(job_id: int, candidate_id: int) -> tuple[list[tuple
         candidate = session.get(InstitutionCandidate, candidate_id)
         if candidate:
             candidate.processing_status = 'обработано'
-            candidate.processed_at = datetime.utcnow()
+            candidate.processed_at = utcnow()
     return identified, failures
 
 
@@ -360,7 +361,7 @@ def _create_continuation(root: int, current_job_id: int, provider_name: str,
             provider=provider_name or 'codex', model=model, task=task,
             requested_locality=locality, status=job_states.QUEUED,
             kind='backlog', parent_job_id=root, attempt_count=0,
-            next_attempt_at=datetime.utcnow())
+            next_attempt_at=utcnow())
         session.add(child)
         session.flush()
         return child.id
@@ -376,7 +377,7 @@ async def execute_job(job_id: int, workdir: Path):
             if not job or job.status not in job_states.DISPATCHABLE:
                 return
             job.status = job_states.RUNNING
-            job.updated_at = datetime.utcnow()
+            job.updated_at = utcnow()
             kind = job.kind
             task = job.task
             locality = job.requested_locality
@@ -424,7 +425,7 @@ async def execute_job(job_id: int, workdir: Path):
                 job.error = ('Остаток перенесён в очередь; продолжение — задание '
                              f'#{child_id}.' + ('\n' + '\n'.join(failures)[-MAX_ERROR_CHARS:]
                                                 if failures else ''))
-                job.updated_at = datetime.utcnow()
+                job.updated_at = utcnow()
         else:
             with SessionLocal.begin() as session:
                 job = session.get(ResearchJob, job_id)
@@ -433,13 +434,13 @@ async def execute_job(job_id: int, workdir: Path):
                 job.error = '\n'.join(failures)[-MAX_ERROR_CHARS:] if failures else None
                 job.status = (job_states.PARTIALLY_COMPLETED if failures
                               else job_states.COMPLETED)
-                job.updated_at = datetime.utcnow()
+                job.updated_at = utcnow()
     except asyncio.CancelledError:
         with SessionLocal.begin() as session:
             job = session.get(ResearchJob, job_id)
             if job and job.status in (job_states.QUEUED, job_states.RUNNING, *job_states.WAITING):
                 job.status = job_states.CANCELLED
-                job.updated_at = datetime.utcnow()
+                job.updated_at = utcnow()
         raise
     except AllProvidersUnavailable as exc:
         _park(job_id, exc)
@@ -461,15 +462,15 @@ def _park(job_id: int, exc: AllProvidersUnavailable) -> None:
         if attempt > settings['max_attempts']:
             job.status = job_states.FAILED
             job.error = f'Провайдер недоступен после {attempt - 1} попыток: {exc}'
-            job.updated_at = datetime.utcnow()
+            job.updated_at = utcnow()
             return
         delay = _backoff(settings, attempt, exc.retry_after)
         job.attempt_count = attempt
-        job.next_attempt_at = datetime.utcnow() + timedelta(seconds=delay)
+        job.next_attempt_at = utcnow() + timedelta(seconds=delay)
         job.status = (job_states.WAITING_QUOTA if exc.reason == 'quota'
                       else job_states.WAITING_PROVIDER)
         job.error = str(exc)[-MAX_ERROR_CHARS:]
-        job.updated_at = datetime.utcnow()
+        job.updated_at = utcnow()
 
 
 def _retry_or_fail(job_id: int, exc: Exception) -> None:
@@ -482,20 +483,20 @@ def _retry_or_fail(job_id: int, exc: Exception) -> None:
         if attempt > settings['max_attempts']:
             job.status = job_states.FAILED
             job.error = f'{type(exc).__name__}: {exc}'[-MAX_ERROR_CHARS:]
-            job.updated_at = datetime.utcnow()
+            job.updated_at = utcnow()
             return
         delay = _backoff(settings, attempt)
         job.attempt_count = attempt
-        job.next_attempt_at = datetime.utcnow() + timedelta(seconds=delay)
+        job.next_attempt_at = utcnow() + timedelta(seconds=delay)
         job.status = job_states.RETRY_SCHEDULED
         job.error = f'{type(exc).__name__}: {exc}'[-MAX_ERROR_CHARS:]
-        job.updated_at = datetime.utcnow()
+        job.updated_at = utcnow()
 
 
 def dispatch_due(workdir: Path, now: datetime | None = None,
                  max_jobs: int | None = None) -> list[int]:
     """Start due durable jobs while respecting the concurrency setting."""
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     settings = settings_service.effective()
     limit = max_jobs if max_jobs is not None else settings['max_parallel_jobs']
     free = max(0, limit - len(_active))
@@ -533,7 +534,7 @@ def cancel(job_id: int):
         job = session.get(ResearchJob, job_id)
         if job and job.status in tuple(job_states.DISPATCHABLE) + (job_states.PAUSED,):
             job.status = job_states.CANCELLED
-            job.updated_at = datetime.utcnow()
+            job.updated_at = utcnow()
             return True
     return False
 
@@ -547,7 +548,7 @@ def pause(job_id: int) -> bool:
         if task:
             task.cancel()
         job.status = job_states.PAUSED
-        job.updated_at = datetime.utcnow()
+        job.updated_at = utcnow()
         return True
 
 
@@ -557,8 +558,8 @@ def resume(job_id: int, workdir: Path) -> bool:
         if not job or job.status != job_states.PAUSED:
             return False
         job.status = job_states.QUEUED
-        job.next_attempt_at = datetime.utcnow()
-        job.updated_at = datetime.utcnow()
+        job.next_attempt_at = utcnow()
+        job.updated_at = utcnow()
     dispatch_due(workdir)
     return True
 

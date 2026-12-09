@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy import String, Text, Integer, Float, Boolean, DateTime, ForeignKey, JSON, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from .database import Base
+from .timeutil import utcnow
 
 class RawSearchResult(Base):
     __tablename__ = 'raw_search_results'
@@ -15,7 +16,7 @@ class RawSearchResult(Base):
     url: Mapped[str] = mapped_column(Text)
     snippet: Mapped[str] = mapped_column(Text, default='')
     provider_response: Mapped[dict] = mapped_column(JSON)
-    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     status: Mapped[str] = mapped_column(String(40), default='получен')
 
 class SourceDocument(Base):
@@ -26,7 +27,7 @@ class SourceDocument(Base):
     title: Mapped[str | None] = mapped_column(Text)
     source_type: Mapped[str] = mapped_column(String(100), default='не установлено')
     published_at: Mapped[datetime | None] = mapped_column(DateTime)
-    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     text: Mapped[str | None] = mapped_column(Text)
     image_urls: Mapped[list] = mapped_column(JSON, default=list)
     checksum: Mapped[str | None] = mapped_column(String(64))
@@ -56,7 +57,7 @@ class InstitutionCandidate(Base):
     processing_status: Mapped[str] = mapped_column(String(40), default='ожидает обработки')
     processed_at: Mapped[datetime | None] = mapped_column(DateTime)
     source_job_id: Mapped[int | None] = mapped_column(Integer)
-    discovered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     researched_at: Mapped[datetime | None] = mapped_column(DateTime)
     legacy_id: Mapped[int | None] = mapped_column(Integer, unique=True)
     legacy_payload: Mapped[dict | None] = mapped_column(JSON)
@@ -76,7 +77,7 @@ class InstitutionDuplicate(Base):
     duplicate_id: Mapped[int] = mapped_column(ForeignKey('institutions.id'), primary_key=True)
     canonical_id: Mapped[int] = mapped_column(ForeignKey('institutions.id'))
     reason: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 class Claim(Base):
     __tablename__ = 'claims'
@@ -110,7 +111,7 @@ class Evidence(Base):
     visual_description: Mapped[str | None] = mapped_column(Text)
     event_at: Mapped[datetime | None] = mapped_column(DateTime)
     published_at: Mapped[datetime | None] = mapped_column(DateTime)
-    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     extraction_method: Mapped[str | None] = mapped_column(String(80))
     model: Mapped[str | None] = mapped_column(String(200))
     confidence: Mapped[float] = mapped_column(Float, default=0)
@@ -143,8 +144,8 @@ class ResearchJob(Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime)
     total_discovered: Mapped[int] = mapped_column(Integer, default=0)
     processed_count: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     result: Mapped[dict | None] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
 
@@ -173,7 +174,7 @@ class SourceAttempt(Base):
     document_id: Mapped[int] = mapped_column(ForeignKey('source_documents.id'))
     candidate_id: Mapped[int | None] = mapped_column(ForeignKey('institution_candidates.id'))
     job_id: Mapped[int | None] = mapped_column(ForeignKey('research_jobs.id'))
-    attempted_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     status: Mapped[str] = mapped_column(String(60))
     error_code: Mapped[str | None] = mapped_column(String(100))
     message: Mapped[str | None] = mapped_column(Text)
@@ -188,15 +189,15 @@ class ManualReviewTask(Base):
     potential_value: Mapped[str] = mapped_column(Text)
     priority: Mapped[str] = mapped_column(String(30), default='обычный')
     status: Mapped[str] = mapped_column(String(40), default='ожидает')
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     comment: Mapped[str | None] = mapped_column(Text)
 
 class ManualReviewAction(Base):
     __tablename__ = 'manual_review_actions'
     id: Mapped[int] = mapped_column(primary_key=True)
     task_id: Mapped[int] = mapped_column(ForeignKey('manual_review_tasks.id'))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     status: Mapped[str] = mapped_column(String(50))
     decision: Mapped[str | None] = mapped_column(String(60))
     criterion: Mapped[str | None] = mapped_column(String(100))
@@ -222,7 +223,7 @@ class ResearchBacklog(Base):
     dedupe_key: Mapped[str] = mapped_column(String(400))
     payload: Mapped[dict | None] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(30), default='pending')
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_error: Mapped[str | None] = mapped_column(Text)
 
@@ -245,7 +246,7 @@ class ProviderState(Base):
     next_allowed_at: Mapped[datetime | None] = mapped_column(DateTime)
     consecutive_errors: Mapped[int] = mapped_column(Integer, default=0)
     cooldown_seconds: Mapped[int] = mapped_column(Integer, default=0)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class ProviderCall(Base):
@@ -256,7 +257,7 @@ class ProviderCall(Base):
     kind: Mapped[str] = mapped_column(String(40))
     provider: Mapped[str] = mapped_column(String(60))
     model: Mapped[str] = mapped_column(String(200))
-    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
     prompt_version: Mapped[str | None] = mapped_column(String(60))
     schema_version: Mapped[str | None] = mapped_column(String(60))
@@ -280,7 +281,7 @@ class ResultProvenance(Base):
     entity_id: Mapped[int] = mapped_column(Integer)
     provider: Mapped[str] = mapped_column(String(60))
     model: Mapped[str] = mapped_column(String(200))
-    executed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    executed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     prompt_version: Mapped[str | None] = mapped_column(String(60))
     schema_version: Mapped[str | None] = mapped_column(String(60))
     validated: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -291,4 +292,4 @@ class AppSetting(Base):
     __tablename__ = 'app_settings'
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     value: Mapped[object] = mapped_column(JSON)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

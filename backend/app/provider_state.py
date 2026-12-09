@@ -3,6 +3,10 @@
 A model is not a separate quota: ``model='*'`` is the provider group row and
 can block all models (for example OpenCode's shared free-usage window). The
 router always checks both the group and the concrete model.
+
+Timestamps are written as aware UTC. SQLite stores them without a timezone,
+so rows read back are naive UTC; ``as_utc`` normalizes both kinds before any
+comparison, and existing naive rows keep their meaning unchanged.
 """
 from datetime import datetime, timedelta
 
@@ -10,6 +14,7 @@ from sqlalchemy import select
 
 from .database import Base, SessionLocal, engine
 from .research_models import ProviderState
+from .timeutil import as_utc, to_iso_utc, utcnow
 
 GROUP = '*'
 
@@ -29,19 +34,13 @@ def _get(session, provider: str, model: str, create: bool = False) -> ProviderSt
     return row
 
 
-def _as_utc_naive(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    return value.replace(tzinfo=None) if value.tzinfo else value
-
-
 def is_available(provider: str, model: str, now: datetime | None = None) -> bool:
     ensure_table()
-    now = now or datetime.utcnow()
+    now = as_utc(now or utcnow())
     with SessionLocal() as session:
         for key in (GROUP, model):
             row = _get(session, provider, key)
-            if row and row.next_allowed_at and _as_utc_naive(row.next_allowed_at) > now:
+            if row and row.next_allowed_at and as_utc(row.next_allowed_at) > now:
                 return False
             if row and row.available is False and not row.next_allowed_at:
                 return False
@@ -55,13 +54,13 @@ def next_allowed_at(provider: str, model: str) -> datetime | None:
         for key in (GROUP, model):
             row = _get(session, provider, key)
             if row and row.next_allowed_at:
-                values.append(_as_utc_naive(row.next_allowed_at))
+                values.append(as_utc(row.next_allowed_at))
         return max(values) if values else None
 
 
 def record_success(provider: str, model: str) -> None:
     ensure_table()
-    now = datetime.utcnow()
+    now = utcnow()
     with SessionLocal.begin() as session:
         for key in {GROUP, model}:
             row = _get(session, provider, key, create=True)
@@ -79,7 +78,7 @@ def record_failure(provider: str, model: str, reason: str, cooldown_seconds: int
                    group: bool = False, error: str | None = None) -> datetime:
     """Store a failure and return the next allowed attempt time."""
     ensure_table()
-    now = datetime.utcnow()
+    now = utcnow()
     cooldown = max(1, int(cooldown_seconds))
     allowed = now + timedelta(seconds=cooldown)
     keys = {model, GROUP} if group else {model}
@@ -91,7 +90,7 @@ def record_failure(provider: str, model: str, reason: str, cooldown_seconds: int
             row.last_error = (error or '')[-2000:] or None
             row.consecutive_errors = (row.consecutive_errors or 0) + 1
             row.cooldown_seconds = cooldown
-            previous = _as_utc_naive(row.next_allowed_at)
+            previous = as_utc(row.next_allowed_at)
             row.next_allowed_at = max(previous, allowed) if previous else allowed
             row.updated_at = now
     return allowed
@@ -99,13 +98,13 @@ def record_failure(provider: str, model: str, reason: str, cooldown_seconds: int
 
 def snapshot() -> list[dict]:
     ensure_table()
-    now = datetime.utcnow()
+    now = utcnow()
     with SessionLocal() as session:
         rows = session.scalars(select(ProviderState).order_by(
             ProviderState.provider, ProviderState.model)).all()
         result = []
         for row in rows:
-            allowed = _as_utc_naive(row.next_allowed_at)
+            allowed = as_utc(row.next_allowed_at)
             remaining = max(0, int((allowed - now).total_seconds())) if allowed else 0
             result.append({
                 'provider': row.provider,
@@ -115,7 +114,7 @@ def snapshot() -> list[dict]:
                 'last_success_at': row.last_success_at.isoformat() if row.last_success_at else None,
                 'last_error': row.last_error,
                 'reason': row.unavailable_reason,
-                'next_allowed_at': allowed.isoformat() if allowed else None,
+                'next_allowed_at': to_iso_utc(allowed),
                 'resumes_in_seconds': remaining,
                 'consecutive_errors': row.consecutive_errors or 0,
                 'cooldown_seconds': row.cooldown_seconds or 0,

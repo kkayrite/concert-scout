@@ -4,13 +4,13 @@ Every valid item is persisted. ``batch_size`` only decides what is processed
 now; the remainder goes to the durable backlog queue instead of being dropped.
 """
 import re
-from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import backlog, provenance, settings_service
 from .codex_provider import ResearchResponse
+from .timeutil import utcnow
 from .research_models import (CandidateDocument, CandidateJobLink,
                               InstitutionCandidate, ProviderCall, ResearchJob,
                               SourceDocument)
@@ -89,6 +89,6 @@ def import_research(session: Session, job: ResearchJob, response: ResearchRespon
     job.result = {'institutions': [item.model_dump(mode='json') for item in all_items],
                   'deferred': len(deferred)}
     job.total_discovered = len(all_items)
-    job.updated_at = datetime.utcnow()
+    job.updated_at = utcnow()
     session.flush()
     return immediate, deferred

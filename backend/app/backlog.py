@@ -4,12 +4,11 @@
 discover. Everything valid is persisted; work beyond the batch is queued here
 and drained by continuation jobs, so no result is silently dropped.
 """
-from datetime import datetime
-
 from sqlalchemy import select
 
 from .database import Base, engine
 from .research_models import ResearchBacklog
+from .timeutil import utcnow
 
 
 def ensure_table() -> None:
@@ -56,7 +55,7 @@ def pending_count(session, root_job_id: int, kind: str | None = None) -> int:
 def mark_processed(session, row: ResearchBacklog, error: str | None = None) -> None:
     row.status = 'failed' if error else 'processed'
     row.last_error = error[-2000:] if error else None
-    row.processed_at = datetime.utcnow()
+    row.processed_at = utcnow()
     session.flush()
 
 
