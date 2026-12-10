@@ -382,6 +382,23 @@ def decide_review_question(task_id:int, q_index:int, body:QuestionDecision, db:S
     q=questions[q_index]
     q['resolved']=body.decision=='resolved'
     q['resolved_at']=utcnow().isoformat() if q['resolved'] else None
+    if q['resolved']:
+        if body.evidence_id is not None:
+            evidence=db.get(Evidence,body.evidence_id)
+            if evidence is None: raise HTTPException(404,'Доказательство не найдено')
+        else:
+            text=(body.comment or f'Ручное решение: вопрос {q_index} разрешён').strip()
+            manual_url=f'manual:question:{task.id}:{uuid.uuid4()}'
+            doc=SourceDocument(url=manual_url, canonical_url=manual_url,
+                title='Ручная проверка вопроса',text=text,load_status='загружен',
+                source_type='ручная проверка')
+            db.add(doc); db.flush()
+            evidence=Evidence(document_id=doc.id,kind='ручная проверка',
+                quotation=text,extraction_method='пользователь',confidence=1)
+            db.add(evidence); db.flush()
+        q['evidence_id']=evidence.id
+    else:
+        q.pop('evidence_id',None)
     task.questions=questions
     db.add(ManualReviewAction(task_id=task.id,status=task.status,
                               criterion='ручное разрешение вопроса',

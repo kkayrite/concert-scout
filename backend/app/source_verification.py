@@ -1,8 +1,14 @@
 """Conservative source loading and identity matching. Model output is never proof."""
 import hashlib
+import asyncio
+import json
 import ipaddress
+import os
 import re
 import socket
+import subprocess
+import sys
+from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urldefrag
 from urllib.robotparser import RobotFileParser
 import httpx
@@ -170,23 +176,23 @@ def public_url(url):
     return urldefrag(url)[0]
 
 def _extract_pdf_text(data: bytes):
-    """Текстовый слой PDF с номерами страниц; None если текстового слоя нет."""
-    from io import BytesIO
-    from pypdf import PdfReader
-    reader = PdfReader(BytesIO(data))
-    if len(reader.pages) > 200:
-        raise ValueError('PDF превышает лимит в 200 страниц')
-    chunks = []
-    for index, page in enumerate(reader.pages):
-        try:
-            page_text = (page.extract_text() or '').strip()
-        except Exception:
-            page_text = ''
-        if page_text:
-            chunks.append(f'[стр. {index + 1}] {page_text}')
-    if not chunks:
-        return None, len(reader.pages)
-    return '\n'.join(chunks), len(reader.pages)
+    """Parse untrusted PDF in a separate process with a hard wall-clock limit."""
+    env = os.environ.copy()
+    env['PYTHONIOENCODING'] = 'utf-8'
+    try:
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name('pdf_worker.py'))],
+            input=data, capture_output=True, timeout=15, env=env,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError('Превышено время обработки PDF') from exc
+    try:
+        parsed = json.loads(result.stdout.decode('utf-8'))
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError('PDF не удалось безопасно обработать') from exc
+    if result.returncode or 'error' in parsed:
+        raise ValueError('PDF не удалось обработать: ' + str(parsed.get('error', 'ошибка'))[:500])
+    return parsed['text'], parsed['page_count']
 
 
 async def load_document(url):
@@ -219,7 +225,7 @@ async def load_document(url):
             raw = bytes(data)
         is_pdf = 'pdf' in content_type or raw[:5] == b'%PDF-'
         if is_pdf:
-            text, page_count = _extract_pdf_text(raw)
+            text, page_count = await asyncio.to_thread(_extract_pdf_text, raw)
             if text is None:
                 raise ValueError('PDF без текстового слоя: требуется ручная проверка '
                                  'или поддерживаемый визуальный анализ')
@@ -249,6 +255,7 @@ def save_document(session, candidate, content):
     if not doc:
         doc = SourceDocument(url=content['url'], canonical_url=content['url'], title=content['title'], text=content['text'],
             image_urls=content['images'], checksum=content['checksum'], load_status='загружен', analysis_status='ожидает анализа',
+            source_type='загруженный источник',
             content_type=content.get('content_type'), page_count=content.get('page_count'))
         session.add(doc); session.flush()
     if not session.get(CandidateDocument, (candidate.id, doc.id)):

@@ -118,6 +118,11 @@ def _remember(job: ResearchJob, **values) -> None:
     job.result = result
 
 
+def _reserve_fallback(root: int, operation: str) -> None:
+    with SessionLocal.begin() as session:
+        research_budget.reserve(session, root, operation)
+
+
 def _add_identified(result: dict, institution_id: int, name: str, locality: str,
                     candidate_id: int) -> dict:
     entries = list(result.get('identified', []))
@@ -141,6 +146,10 @@ async def _process_candidate(job_id: int, candidate_id: int) -> tuple[list[tuple
             select(SourceDocument.url).join(
                 CandidateDocument, CandidateDocument.document_id == SourceDocument.id
             ).where(CandidateDocument.candidate_id == candidate_id)).all()))
+        attempted = set(session.scalars(select(SourceDocument.url).join(
+            SourceAttempt, SourceAttempt.document_id == SourceDocument.id
+        ).where(SourceAttempt.candidate_id == candidate_id)).all())
+        urls = [url for url in urls if url not in attempted]
     identified: list[tuple] = []
     failures: list[str] = []
     for url in urls:
@@ -393,8 +402,10 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
             if direction.get('locality'):
                 scope = (f' Направление поиска {direction["id"] + 1}: населённый пункт '
                          f'{direction["locality"]}, категория {direction["category"]}.')
-            known_line = (' Ранее обнаружены (не повторяй и не перепроверяй): '
-                          + ', '.join(known)) if known else ''
+            known_line = (' Ранее обнаружены: ' + ', '.join(known)
+                          + '. Для неподтверждённых учреждений ищи независимые'
+                            ' альтернативные источники, если прежние недоступны;'
+                            ' повтори точное название, адрес и новый URL.') if known else ''
             prompt = research_context.compose_prompt(
                 task + scope + _DIRECTION_FORMULATIONS[min(iterations, 2)] + known_line,
                 context)
@@ -409,10 +420,19 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
                 limit_reached = True
                 break
             try:
+                provider.fallback_reserve = lambda: _reserve_fallback(root, 'provider_call')
                 response = await provider.research(prompt)
-            except AllProvidersUnavailable:
+            except research_budget.BudgetExhausted:
                 with SessionLocal.begin() as s:
-                    research_budget.release(s, root, 'provider_call')
+                    _record_failed_calls(s, job_id, provider)
+                    _remember(s.get(ResearchJob, job_id), research_limit_reached=True)
+                reason = 'budget_exhausted'
+                limit_reached = True
+                break
+            except AllProvidersUnavailable:
+                if not getattr(provider, 'last_attempt_started', False):
+                    with SessionLocal.begin() as s:
+                        research_budget.release(s, root, 'provider_call')
                 raise
             iterations += 1
             new_count = sum(1 for item in response.institutions
@@ -426,7 +446,6 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
                 immediate, deferred = import_research(session, job, response,
                                                       call=call, batch_size=batch)
                 discovered_total += len(response.institutions)
-                job.total_discovered = (job.total_discovered or 0) + len(response.institutions)
                 _note_provider(job, provider)
                 current = _result(job)
                 plan = current.get('search_plan') or []
@@ -497,13 +516,20 @@ async def _research_events(provider: ResearchProvider, job_id: int, root: int,
             with SessionLocal.begin() as session:
                 research_budget.reserve(session, root, 'event_call')
         except research_budget.BudgetExhausted as exc:
+            with SessionLocal.begin() as session:
+                _record_failed_calls(session, job_id, provider)
             failures.append(f'events: {exc}')
             break
         try:
+            provider.fallback_reserve = lambda: _reserve_fallback(root, 'event_call')
             response = await provider.research_events(_event_prompt(entry['name'], entry['locality']))
+        except research_budget.BudgetExhausted as exc:
+            failures.append(f'events: {exc}')
+            break
         except AllProvidersUnavailable:
-            with SessionLocal.begin() as session:
-                research_budget.release(session, root, 'event_call')
+            if not getattr(provider, 'last_attempt_started', False):
+                with SessionLocal.begin() as session:
+                    research_budget.release(session, root, 'event_call')
             raise
         with SessionLocal.begin() as session:
             job = session.get(ResearchJob, job_id)

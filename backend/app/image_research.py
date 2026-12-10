@@ -59,10 +59,14 @@ async def analyze_source_image(document_id: int, image_url: str, workdir: Path,
     with tempfile.TemporaryDirectory(prefix='concert-scout-image-') as tmp:
         path=Path(tmp)/('image'+suffix); path.write_bytes(data)
         provider=ResearchProvider(workdir)
+        def reserve_fallback():
+            with SessionLocal.begin() as db:
+                research_budget.reserve(db, root, 'image_call')
+        provider.fallback_reserve = reserve_fallback
         try:
             result=await provider.analyze_image(path)
         except (ProviderUnavailable, AllProvidersUnavailable):
-            if root:
+            if root and not getattr(provider, 'last_attempt_started', False):
                 with SessionLocal.begin() as db:
                     research_budget.release(db, root, 'image_call')
             raise

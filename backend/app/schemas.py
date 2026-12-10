@@ -15,5 +15,6 @@ class QuestionDecision(BaseModel):
     """Ручное разрешение обязательного вопроса составной задачи."""
     decision: Literal['resolved', 'open']
     comment: str | None = None
+    evidence_id: int | None = None
 class Settings(BaseModel):
     categories: list[dict]; exclusions: list[str]; weights: dict[str, int]

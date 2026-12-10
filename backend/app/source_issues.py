@@ -2,7 +2,7 @@
 from sqlalchemy import select
 from .research_models import (SourceDocument, SourceAssessment, SourceAttempt,
                               ManualReviewTask, ManualReviewAction,
-                              CandidateDocument)
+                              CandidateDocument, Evidence, InstitutionCandidate)
 from .timeutil import utcnow
 
 # States that may be closed automatically: not yet decided by a human.
@@ -122,6 +122,7 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
         task.updated_at = utcnow()
         if task.questions:
             questions = [dict(q) for q in task.questions]
+            evidence = None
             for question in questions:
                 if (question.get('subject') == subject and not question.get('resolved')
                     and not (subject == 'доступность источника' and
@@ -130,6 +131,18 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
                     question['resolved'] = True
                     question['resolved_at'] = utcnow().isoformat()
                     question['evidence_document_id'] = document_id
+                    if document_id is not None and session.get(SourceDocument, document_id):
+                        if evidence is None:
+                            source = session.get(SourceDocument, document_id)
+                            candidate = session.get(InstitutionCandidate, task.candidate_id) if task.candidate_id else None
+                            quote = candidate.name if (candidate and candidate.name
+                                and source.text and candidate.name in source.text) else None
+                            evidence = Evidence(document_id=document_id,
+                                kind='автоматическая проверка', extraction_method=subject,
+                                quotation=quote, confidence=1.0, comment=comment)
+                            session.add(evidence)
+                            session.flush()
+                        question['evidence_id'] = evidence.id
             task.questions = questions  # переприсваивание: мутация JSON не детектируется
             if all(q.get('resolved') for q in questions):
                 task.status = 'выполнено'

@@ -63,18 +63,23 @@ def import_research(session: Session, job: ResearchJob, response: ResearchRespon
             candidate.source_job_id = job.id
         if not session.get(CandidateJobLink, (candidate.id, job.id)):
             session.add(CandidateJobLink(candidate_id=candidate.id, job_id=job.id))
+        new_sources = False
         for source in item.sources:
             url = str(source)
             doc = session.scalar(select(SourceDocument).where(
                 SourceDocument.url == url, SourceDocument.load_status == 'не загружен'))
             if not doc:
-                doc = SourceDocument(url=url, canonical_url=url, load_status='не загружен')
+                doc = SourceDocument(url=url, canonical_url=url, load_status='не загружен',
+                                     source_type='URL предложен моделью')
                 session.add(doc)
                 session.flush()
             if not session.get(CandidateDocument, (candidate.id, doc.id)):
                 session.add(CandidateDocument(candidate_id=candidate.id, document_id=doc.id))
+                new_sources = True
         provenance.record_result(session, call, 'candidate', candidate.id, job_id=job.id)
 
+        if candidate.processing_status == 'обработано' and new_sources:
+            candidate.processing_status = 'ожидает обработки'
         if candidate.processing_status == 'обработано':
             continue
         if index < batch_size:
@@ -92,7 +97,7 @@ def import_research(session: Session, job: ResearchJob, response: ResearchRespon
     current['institutions'] = [item.model_dump(mode='json') for item in all_items]
     current['deferred'] = len(deferred)
     job.result = current
-    job.total_discovered = len(all_items)
+    job.total_discovered = (job.total_discovered or 0) + len(all_items)
     job.updated_at = utcnow()
     session.flush()
     return immediate, deferred

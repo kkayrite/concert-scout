@@ -167,6 +167,8 @@ class ResearchProvider(LLMProvider):
         # error, retry_after, kind). Recorded for honest provider statistics;
         # a call may both fail on some endpoints and succeed on another.
         self.last_attempt_failures: list[dict] = []
+        self.fallback_reserve = None
+        self.last_attempt_started = False
 
     def _note_attempt_failure(self, endpoint: Endpoint, method: str, reason: str,
                               exc: BaseException, retry_after: float | None) -> None:
@@ -209,6 +211,7 @@ class ResearchProvider(LLMProvider):
         settings = settings_service.effective()
         endpoints = selected_endpoints(settings)
         self.last_attempt_failures = []
+        self.last_attempt_started = False
         if not endpoints:
             raise AllProvidersUnavailable('Нет включённых моделей для выбранного режима',
                                           'provider', settings['cooldown_seconds'])
@@ -233,6 +236,9 @@ class ResearchProvider(LLMProvider):
                 failures.append(f'{endpoint.provider}/{endpoint.model}: временно недоступен')
                 continue
             provider = self._provider(endpoint, settings['batch_size'])
+            if self.last_attempt_started and self.fallback_reserve:
+                self.fallback_reserve()
+            self.last_attempt_started = True
             try:
                 result = await getattr(provider, method)(*args)
             except QuotaExceeded as exc:
