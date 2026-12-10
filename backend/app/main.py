@@ -1,7 +1,7 @@
 import uuid
 from io import BytesIO
 from pathlib import Path
-from fastapi import FastAPI, Depends, HTTPException, File, UploadFile, Form
+from fastapi import FastAPI, Depends, HTTPException, File, UploadFile, Form, Request
 from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, selectinload, object_session
@@ -100,22 +100,47 @@ async def new_research(body: ResearchRequest, db: Session = Depends(get_db)):
     return {'id': job.id, 'status': job.status}
 
 @app.post('/api/research-jobs/{job_id}/continue', status_code=202)
-async def continue_research(job_id: int, db: Session = Depends(get_db)):
+async def continue_research(job_id: int, request: Request,
+                            db: Session = Depends(get_db)):
     """Штатное продолжение содержательного исследования накопленных
-    результатов корневого задания (§ преемственности): новое задание со
-    свежим бюджетом, связанным с корнем через ``continues_root`` и ссылки
-    на уже найденные учреждения. Повторный discovery не выполняется;
-    сохранённые актуальные документы переиспользуются без сетевых загрузок;
-    исчерпанный бюджет исходного задания не сбрасывается.
+    результатов корневого задания (§ преемственности): задание со свежим
+    бюджетом, связанным с корнем через ``continues_root`` и ссылки на уже
+    найденные учреждения. Повторный discovery не выполняется; сохранённые
+    актуальные документы переиспользуются без сетевых загрузок; исчерпанный
+    бюджет исходного задания не сбрасывается.
 
     Обработчик асинхронный: ``dispatch_due`` создаёт task текущего event
     loop; синхронный обработчик исполняется в threadpool и приводил к
     RuntimeError(no running event loop) → HTTP 500 при уже закоммиченном
-    задании (дефект P1-01 шестой приёмки). Повторная отправка запроса
-    идемпотентна: существующее продолжение корня возвращается как есть,
-    дубликаты оплачиваемой работы не создаются. Проверка и создание выполняются
+    задании (дефект P1-01 шестой приёмки). Проверка и создание выполняются
     без точек приостановки на event loop — конкурентные запросы сериализуются.
+
+    Идемпотентность и намеренные повторные циклы (дефект седьмой приёмки:
+    защита от дублей не должна блокировать новое продолжение после
+    завершения предыдущего). Заголовок ``Idempotency-Key`` — идентификатор
+    операции клиента (до 200 символов):
+
+    - тот же ключ возвращает ранее созданное задание НЕЗАВИСИМО от его
+      состояния (включая COMPLETED/FAILED/CANCELLED) — повторная отправка
+      после потери HTTP-ответа не создаёт оплачиваемую работу;
+    - активное продолжение корня (QUEUED, RUNNING, WAITING_PROVIDER,
+      WAITING_QUOTA, RETRY_SCHEDULED, PAUSED, PARTIALLY_COMPLETED) —
+      любой запрос (с ключом или без) возвращает его: защита от дублирования
+      оплачиваемой работы; ключ привязывается к заданию, если ещё не привязан;
+    - активное внутреннее продолжение дерева (остаток, перенесённый в очередь)
+      возвращается так же — новое продолжение не создаётся поверх активного;
+    - предыдущий цикл завершён (COMPLETED/FAILED/CANCELLED) и активных
+      продолжений нет: запрос с новым ключом или без ключа создаёт НОВОЕ
+      намеренное продолжение (новый исследовательский цикл);
+    - возобновление существующего задания (PAUSED → /resume) не смешивается
+      с созданием нового цикла: /continue никогда не возобналяет и не
+      создаёт второе задание поверх активного.
+
+    Ответ: ``id``, ``status``, ``continues_root``, ``duplicate``,
+    ``reason`` (created / idempotency_key / active_continuation /
+    internal_continuation).
     """
+    key = (request.headers.get('Idempotency-Key') or '').strip()[:200] or None
     job = db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(404, 'Задание не найдено')
@@ -123,16 +148,52 @@ async def continue_research(job_id: int, db: Session = Depends(get_db)):
     root = db.get(ResearchJob, root_id)
     if root is None:
         raise HTTPException(404, 'Корневое задание не найдено')
-    existing = None
+
+    # 1) Повтор операции с тем же идентификатором: ранее созданное задание
+    #    возвращается даже после завершения.
+    if key:
+        for candidate in db.scalars(select(ResearchJob).where(
+                ResearchJob.kind == 'backlog').order_by(ResearchJob.id)):
+            if (candidate.result or {}).get('operation_id') == key:
+                return {'id': candidate.id, 'status': candidate.status,
+                        'continues_root': (candidate.result or {}).get('continues_root'),
+                        'duplicate': True, 'reason': 'idempotency_key'}
+
+    # 2) Активное продолжение корня: существующее задание, а не дубликат.
     for candidate in db.scalars(select(ResearchJob).where(
             ResearchJob.kind == 'backlog').order_by(ResearchJob.id.desc())):
-        if (candidate.result or {}).get('continues_root') == root_id:
-            existing = candidate
-            break
-    if existing is not None:
-        return {'id': existing.id, 'status': existing.status,
-                'continues_root': root_id, 'duplicate': True}
+        result = candidate.result or {}
+        if (result.get('continues_root') == root_id
+                and not job_states.is_terminal(candidate.status)):
+            if key and not result.get('operation_id'):
+                # Привязка идентификатора операции к возвращённому заданию:
+                # последующий повтор с тем же ключом вернёт это же задание.
+                candidate.result = {**result, 'operation_id': key}
+                db.commit()
+            return {'id': candidate.id, 'status': candidate.status,
+                    'continues_root': root_id, 'duplicate': True,
+                    'reason': 'active_continuation'}
+
+    # 3) Активное внутреннее продолжение дерева (остаток в очереди).
+    for candidate in db.scalars(select(ResearchJob).where(
+            ResearchJob.parent_job_id == root_id,
+            ResearchJob.kind == 'backlog').order_by(ResearchJob.id.desc())):
+        if not job_states.is_terminal(candidate.status):
+            if key and not (candidate.result or {}).get('operation_id'):
+                candidate.result = {**(candidate.result or {}), 'operation_id': key}
+                db.commit()
+            return {'id': candidate.id, 'status': candidate.status,
+                    'continues_root': root_id, 'duplicate': True,
+                    'reason': 'internal_continuation'}
+
+    # 4) Предыдущий цикл завершён (или продолжений нет): намеренное новое
+    #    продолжение с новым (или тем же свободным) идентификатором операции.
     root_result = dict(root.result or {})
+    child_result = {'continues_root': root_id,
+                    'identified': list(root_result.get('identified', [])),
+                    'events_done': list(root_result.get('events_done', []))}
+    if key:
+        child_result['operation_id'] = key
     child = ResearchJob(
         provider=settings_service.effective()['provider_mode'],
         task=(f'Продолжение содержательного исследования учреждений корневого '
@@ -144,13 +205,11 @@ async def continue_research(job_id: int, db: Session = Depends(get_db)):
         requested_locality=root.requested_locality,
         status=job_states.QUEUED, kind='backlog', parent_job_id=None,
         attempt_count=0, next_attempt_at=utcnow(),
-        result={'continues_root': root_id,
-                'identified': list(root_result.get('identified', [])),
-                'events_done': list(root_result.get('events_done', []))})
+        result=child_result)
     db.add(child); db.commit(); db.refresh(child)
     dispatch_due(BASE_DIR)
     return {'id': child.id, 'status': child.status, 'continues_root': root_id,
-            'duplicate': False}
+            'duplicate': False, 'reason': 'created'}
 
 @app.get('/api/research-jobs')
 def research_jobs(db: Session = Depends(get_db)):
