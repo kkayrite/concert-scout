@@ -179,11 +179,12 @@ const SECTIONS = [
           'Детали — DATA_MODEL.md §5.',
         basis: 'app/research_models.py, app/models.py' },
       { file: '16-research-pipeline.mmd', title: 'Конвейер: от запроса до подтверждённого учреждения',
-        desc: 'Задание → контекст (≤4000 символов) → провайдер → import_research (партия ≤ ' +
-          'MAX_RESEARCH_ITEMS обрабатывается сразу, остаток — в backlog) → загрузка источников ' +
-          '(SSRF/robots/CAPTCHA/2 МБ) → identify_candidate (точное совпадение) → карточка или ' +
-          'ManualReviewTask → события → цитатные ворота → score_claims. Живая приёмка конвейера ' +
-          'отложена (лимиты провайдеров, LIVE_ACCEPTANCE_PLAN.md).',
+        desc: 'Задание → контекст (≤4000 символов) → провайдер → import_research (discovery без ' +
+          'промпт-квоты; партия ≤ MAX_RESEARCH_ITEMS обрабатывается сразу, остаток — в backlog) ' +
+          '→ загрузка источников (SSRF/robots/CAPTCHA/2 МБ) → identify_candidate (точное ' +
+          'совпадение) → карточка или ManualReviewTask → извлечение контактов (с происхождением; ' +
+          'филиалы — раздельная ручная проверка) → события → цитатные ворота → score_claims. ' +
+          'Живая приёмка конвейера отложена (лимиты провайдеров, LIVE_ACCEPTANCE_PLAN.md).',
         basis: 'app/research_runner.py, app/research_service.py, app/source_verification.py, app/claims_service.py' },
       { file: '17-provider-interaction.mmd', title: 'Codex / OpenCode / Router / Context Builder',
         desc: 'Выбор эндпоинтов (selected_endpoints), состояние доступности (cooldown, групповые ' +

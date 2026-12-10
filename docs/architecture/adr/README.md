@@ -18,3 +18,6 @@
 | [ADR-010](ADR-010-timezone-aware-utc.md) | Timezone-aware UTC с наивным UTC в SQLite и нормализацией | Принято |
 | [ADR-011](ADR-011-env-config.md) | Конфигурация: .env из корня, приоритет окружения, валидация | Принято |
 | [ADR-012](ADR-012-frontend-relative-api.md) | Frontend: относительный /api через Vite proxy | Принято |
+| [ADR-015](ADR-015-claim-aware-auto-close.md) | Claim-осведомлённое автозакрытие ручных проверок | Принято |
+| [ADR-016](ADR-016-discovery-without-prompt-quota.md) | Полнота discovery без промпт-квоты; партия = обработка | Принято |
+| [ADR-017](ADR-017-query-limit-persisted.md) | Лимит запросов поисковой сессии сохраняется и проверяем | Принято |

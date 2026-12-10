@@ -18,6 +18,7 @@ flowchart TB
     PROC["_process_candidate: загрузка источника"]:::verified
     IDENT{"identify_candidate: точное совпадение?"}:::verified
     CARD["Institution: карточка реестра"]:::verified
+    CONTACT["extract_contacts: телефон/email<br/>с происхождением; филиал — ручная проверка"]:::verified
     TASK["ManualReviewTask"]:::existing
     EVENTS["_research_events (overflow → backlog)"]:::pending
     CLAIMV["цитатная валидация: Claim + Evidence"]:::verified
@@ -29,6 +30,7 @@ flowchart TB
     IMP --> PROC --> IDENT
     IDENT -->|"да"| CARD
     IDENT -->|"нет"| TASK
+    CARD --> CONTACT
     CARD --> EVENTS --> CLAIMV --> DONE
     TASK -->|"ручное решение"| CARD
     IMP -.->|"переполнение партии"| DONE

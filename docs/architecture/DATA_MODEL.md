@@ -269,6 +269,7 @@ erDiagram
         int technical_retries "технические повторы (бюджет max_attempts)"
         int quota_waits "переходы в ожидание квоты"
         int provider_switches "переключения провайдеров"
+        int query_limit "сохранённый лимит запросов поисковой сессии"
         datetime next_attempt_at
         int total_discovered
         int processed_count
@@ -400,6 +401,7 @@ erDiagram
         text potential_value
         string priority "обычный/высокий"
         string status "ожидает/отложено/выполнено/окончательно недоступен"
+        string claim_subject "утверждение задачи: идентификация/доступность источника/состояние концерта/инструмент/контакты; автозакрытие claim-осведомлённое"
         datetime created_at
         datetime updated_at
         text comment
