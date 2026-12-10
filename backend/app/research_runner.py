@@ -28,7 +28,7 @@ from .research_models import (CandidateDocument, CandidateInstitution,
 from .research_service import import_research, normalized
 from .source_issues import record_failure, record_success
 from .source_verification import identify_candidate, load_document, save_document
-from .timeutil import utcnow
+from .timeutil import utcnow, as_utc
 
 _active: dict[int, asyncio.Task] = {}
 _scheduler_task: asyncio.Task | None = None
@@ -40,6 +40,83 @@ def matching_catalog_links(content, candidate_name):
             if normalized(label) == normalized(candidate_name)
             and urlsplit(link).hostname == urlsplit(content['url']).hostname
             and link != content['url']][:3]
+
+
+# ---------------------------------------------------------------------------
+# Переиспользование сохранённых документов (диагностика живой приёмки:
+# 11 из 40 загрузок были необоснованными повторными обращениями).
+# ---------------------------------------------------------------------------
+
+# Единый сетевой гейт загрузок документов: параллельные задачи не скачивают
+# один и тот же ресурс одновременно — вторая задача ждёт, затем переиспользует
+# сохранённый документ. Для локального однопользовательского приложения это
+# отражает фактический последовательный режим загрузчика с паузами между
+# запросами и исключает гонки при любом max_parallel_jobs.
+_DOWNLOAD_GATE = asyncio.Lock()
+
+
+def _reusable_document(session, url: str):
+    """Ранее успешно загруженный ещё актуальный документ этого URL.
+
+    Переиспользование не выполняет сетевых обращений и не расходует бюджет
+    загрузок. Повторная загрузка допускается только при отсутствии сохранённого
+    документа, истечении срока актуальности или предыдущей неуспешной
+    загрузке (причину фиксирует вызывающая сторона через ``_reload_reason``).
+    Идентичность документа (URL+checksum) отделена от его принадлежности
+    учреждениям: связь с кандидатом создаётся отдельно (CandidateDocument).
+    """
+    age_hours = int(settings_service.effective().get('document_max_age_hours') or 0)
+    if age_hours <= 0:
+        return None
+    docs = session.scalars(select(SourceDocument).where(
+        SourceDocument.canonical_url == url,
+        SourceDocument.load_status == 'загружен',
+        SourceDocument.text.isnot(None))).all()
+    docs = [d for d in docs if as_utc(d.fetched_at) is not None]
+    if not docs:
+        return None
+    newest = max(docs, key=lambda d: as_utc(d.fetched_at))
+    if utcnow() - as_utc(newest.fetched_at) > timedelta(hours=age_hours):
+        return None  # устарел: перезагрузка с сохранением истории версий
+    return newest
+
+
+def _reload_reason(session, url: str) -> str | None:
+    """Причина повторной загрузки для истории попыток (SourceAttempt)."""
+    docs = session.scalars(select(SourceDocument).where(
+        SourceDocument.canonical_url == url)).all()
+    if any(d.load_status == 'загружен' for d in docs):
+        return 'повторная загрузка: срок актуальности документа истёк'
+    if docs:
+        return 'повторная загрузка: предыдущая загрузка неуспешна'
+    return None  # документ ранее не загружался — обычная первая загрузка
+
+
+def _mark_reused(session, doc, candidate_id: int | None, job_id: int, message: str) -> None:
+    """Фиксация переиспользования в истории attempts без сетевой операции."""
+    if candidate_id is not None and not session.get(CandidateDocument,
+                                                    (candidate_id, doc.id)):
+        session.add(CandidateDocument(candidate_id=candidate_id, document_id=doc.id))
+    session.add(SourceAttempt(document_id=doc.id, candidate_id=candidate_id,
+                              job_id=job_id, status='переиспользован',
+                              message=message[:1000]))
+
+
+def _reuse_saved_document(job_id: int, candidate_id: int, document_id: int,
+                          locality: str, identified: list[tuple]) -> None:
+    """Привязать сохранённый документ к кандидату и идентифицировать
+    учреждение без сети; результат попадает в общую выдачу как обычно."""
+    with SessionLocal.begin() as session:
+        candidate = session.get(InstitutionCandidate, candidate_id)
+        doc = session.get(SourceDocument, document_id)
+        if not candidate or doc is None:
+            return
+        _mark_reused(session, doc, candidate_id, job_id,
+                     'актуальный сохранённый документ использован без повторной загрузки')
+        institution = identify_candidate(session, candidate, doc, locality)
+        if institution:
+            identified.append((institution.id, institution.name,
+                               institution.locality, candidate_id))
 
 
 def _root_id(job: ResearchJob) -> int:
@@ -136,8 +213,66 @@ def _add_identified(result: dict, institution_id: int, name: str, locality: str,
     return result
 
 
+async def _load_candidate_source(job_id: int, candidate_id: int, url: str,
+                                 root: int, locality: str,
+                                 identified: list[tuple]) -> tuple[str, str | None, dict | None]:
+    """Одна загрузка источника кандидата под сетевым гейтом.
+
+    Возвращает ``(status, message, content)``:
+    - ``reused``/``downloaded`` — успех; ``content`` только при реальной загрузке;
+    - ``exhausted`` — бюджет исчерпан, операция не состоялась;
+    - ``failed`` — ошибка загрузки (фиксируется в истории попыток).
+    Гейт захватывается ровно один раз: вложенные ссылки каталога загружаются
+    отдельными вызовами этой же функции, без вложенного захвата.
+    """
+    async with _DOWNLOAD_GATE:
+        # Переиспользование проверяется под гейтом: параллельная задача могла
+        # сохранить документ между проверкой и загрузкой. Идентификатор
+        # снимается в той же транзакции: объект ORM не живёт за её пределами.
+        with SessionLocal.begin() as session:
+            reusable = _reusable_document(session, url)
+            reusable_id = reusable.id if reusable is not None else None
+        if reusable_id is not None:
+            _reuse_saved_document(job_id, candidate_id, reusable_id, locality,
+                                  identified)
+            return 'reused', None, None
+        # Централизованный бюджет: резерв на КАЖДЫЙ загружаемый источник
+        # (включая вложенные ссылки), атомарная проверка и резервирование.
+        try:
+            with SessionLocal.begin() as session:
+                research_budget.reserve(session, root, 'document_load')
+        except research_budget.BudgetExhausted as exc:
+            return ('exhausted',
+                    f'{url}: {exc}; загрузка пропущена, кандидат останется в очереди',
+                    None)
+        with SessionLocal() as session:
+            note = _reload_reason(session, url)
+        try:
+            await asyncio.sleep(1)
+            content = await load_document(url)
+            with SessionLocal.begin() as session:
+                candidate = session.get(InstitutionCandidate, candidate_id)
+                doc = save_document(session, candidate, content)
+                record_success(session, doc, candidate_id, job_id, note=note)
+                institution = identify_candidate(session, candidate, doc, locality)
+                if institution:
+                    identified.append((institution.id, institution.name,
+                                       institution.locality, candidate_id))
+            return 'downloaded', None, content
+        except Exception as exc:
+            with SessionLocal.begin() as session:
+                record_failure(session, candidate_id, job_id, url, exc)
+            return 'failed', f'{url}: {type(exc).__name__}: {exc}', None
+
+
 async def _process_candidate(job_id: int, candidate_id: int) -> tuple[list[tuple], list[str]]:
-    """Load sources of one candidate. Network work is idempotent and bounded."""
+    """Load sources of one candidate. Network work is idempotent and bounded.
+
+    Сохранённый актуальный документ того же URL переиспользуется без сети и
+    без расхода бюджета загрузок; параллельные обращения к одному URL
+    сериализуются общим гейтом, повторная загрузка допускается только по
+    основаниям из ``_reload_reason`` и фиксируется в истории попыток.
+    """
     with SessionLocal() as session:
         candidate = session.get(InstitutionCandidate, candidate_id)
         if not candidate:
@@ -156,50 +291,24 @@ async def _process_candidate(job_id: int, candidate_id: int) -> tuple[list[tuple
     identified: list[tuple] = []
     failures: list[str] = []
     for url in urls:
-        # Централизованный бюджет: резерв на КАЖДЫЙ загружаемый источник
-        # (включая вложенные ссылки), атомарная проверка и резервирование.
-        try:
-            with SessionLocal.begin() as session:
-                research_budget.reserve(session, root, 'document_load')
-        except research_budget.BudgetExhausted as exc:
-            failures.append(f'{url}: {exc}; загрузка пропущена, кандидат '
-                            'останется в очереди')
+        before = len(identified)
+        status, message, content = await _load_candidate_source(
+            job_id, candidate_id, url, root, locality, identified)
+        if message:
+            failures.append(message)
+        if status == 'exhausted':
             break
-        try:
-            await asyncio.sleep(1)
-            content = await load_document(url)
-            with SessionLocal.begin() as session:
-                candidate = session.get(InstitutionCandidate, candidate_id)
-                doc = save_document(session, candidate, content)
-                record_success(session, doc, candidate_id, job_id)
-                institution = identify_candidate(session, candidate, doc, locality)
-                if institution:
-                    identified.append((institution.id, institution.name,
-                                       institution.locality, candidate_id))
-                candidate_name = candidate.name
-            if not institution and candidate_name:
-                for link in matching_catalog_links(content, candidate_name):
-                    try:
-                        with SessionLocal.begin() as session:
-                            research_budget.reserve(session, root, 'document_load')
-                        await asyncio.sleep(1)
-                        linked = await load_document(link)
-                        with SessionLocal.begin() as session:
-                            candidate = session.get(InstitutionCandidate, candidate_id)
-                            doc = save_document(session, candidate, linked)
-                            record_success(session, doc, candidate_id, job_id)
-                            institution = identify_candidate(session, candidate, doc, locality)
-                            if institution:
-                                identified.append((institution.id, institution.name,
-                                                   institution.locality, candidate_id))
-                    except Exception as exc:
-                        failures.append(f'{link}: {type(exc).__name__}: {exc}')
-                        with SessionLocal.begin() as session:
-                            record_failure(session, candidate_id, job_id, link, exc)
-        except Exception as exc:
-            failures.append(f'{url}: {type(exc).__name__}: {exc}')
-            with SessionLocal.begin() as session:
-                record_failure(session, candidate_id, job_id, url, exc)
+        if status != 'downloaded' or content is None or len(identified) > before:
+            continue
+        # Учреждение не идентифицировано: страница может быть каталогом
+        # со ссылкой на само учреждение — проверить вложенные ссылки.
+        for link in matching_catalog_links(content, name):
+            link_status, link_message, _ = await _load_candidate_source(
+                job_id, candidate_id, link, root, locality, identified)
+            if link_message:
+                failures.append(link_message)
+            if link_status == 'exhausted':
+                break
     with SessionLocal.begin() as session:
         candidate = session.get(InstitutionCandidate, candidate_id)
         if candidate:
@@ -223,26 +332,47 @@ async def _process_event(job_id: int, payload: dict, institution_id: int,
     quotation = payload.get('quotation') or ''
     anchor = payload.get('subject_anchor') or ''
     url = payload.get('url') or ''
-    # Централизованный бюджет: загрузка источника мероприятия проходит
-    # через тот же механизм резервирования, что и загрузка кандидатов.
-    with SessionLocal.begin() as session:
-        research_budget.reserve(session, _root_id_of(session, job_id),
-                                'document_load')
-    await asyncio.sleep(1)
-    content = await load_document(url)
+    async with _DOWNLOAD_GATE:
+        # Сохранённый актуальный документ источника мероприятия
+        # переиспользуется без сети и без расхода бюджета загрузок.
+        reusable_id = None
+        note = None
+        content = None
+        with SessionLocal.begin() as session:
+            reusable = _reusable_document(session, url)
+            reusable_id = reusable.id if reusable is not None else None
+        if reusable_id is None:
+            # Централизованный бюджет: загрузка источника мероприятия проходит
+            # через тот же механизм резервирования, что и загрузка кандидатов.
+            with SessionLocal.begin() as session:
+                research_budget.reserve(session, _root_id_of(session, job_id),
+                                        'document_load')
+            with SessionLocal() as session:
+                note = _reload_reason(session, url)
+            await asyncio.sleep(1)
+            content = await load_document(url)
     with SessionLocal.begin() as session:
         candidate = session.get(InstitutionCandidate, candidate_id) if candidate_id else None
         institution = session.get(Institution, institution_id)
         if not institution:
             raise ValueError('Учреждение не найдено')
-        doc = save_document(session, candidate, content) if candidate else None
-        if doc is None:
-            doc = session.scalar(select(SourceDocument).where(
-                SourceDocument.canonical_url == content['url'],
-                SourceDocument.checksum == content['checksum']))
-        if doc is None:
-            raise ValueError('Источник не сохранён')
-        record_success(session, doc, candidate_id, job_id)
+        doc = None
+        if reusable_id is not None:
+            doc = session.get(SourceDocument, reusable_id)
+            if doc is None:
+                raise ValueError('Сохранённый документ недоступен')
+            _mark_reused(session, doc, candidate_id, job_id,
+                         'актуальный сохранённый документ источника мероприятия '
+                         'использован без повторной загрузки')
+        else:
+            doc = save_document(session, candidate, content) if candidate else None
+            if doc is None:
+                doc = session.scalar(select(SourceDocument).where(
+                    SourceDocument.canonical_url == content['url'],
+                    SourceDocument.checksum == content['checksum']))
+            if doc is None:
+                raise ValueError('Источник не сохранён')
+            record_success(session, doc, candidate_id, job_id, note=note)
         passages = [quotation] + re.split(r'(?<=[.!?])\s+', doc.text or '')
         for passage in passages:
             try:

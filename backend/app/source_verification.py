@@ -267,6 +267,25 @@ async def load_document(url):
 def save_document(session, candidate, content):
     doc = session.scalar(select(SourceDocument).where(SourceDocument.canonical_url == content['url'], SourceDocument.checksum == content['checksum']))
     if not doc:
+        # Существовавшая ещё не загруженная запись того же URL (созданная
+        # импортом результатов модели) заполняется, а не дублируется:
+        # идентичность документа одна, история версий — отдельные checksum.
+        doc = session.scalar(select(SourceDocument).where(
+            SourceDocument.canonical_url == content['url'],
+            SourceDocument.load_status == 'не загружен'
+        ).order_by(SourceDocument.id).limit(1))
+        if doc:
+            doc.title = content['title']
+            doc.text = content['text']
+            doc.image_urls = content['images']
+            doc.checksum = content['checksum']
+            doc.load_status = 'загружен'
+            doc.analysis_status = 'ожидает анализа'
+            doc.source_type = 'загруженный источник'
+            doc.content_type = content.get('content_type')
+            doc.page_count = content.get('page_count')
+            doc.fetched_at = utcnow()
+    if not doc:
         doc = SourceDocument(url=content['url'], canonical_url=content['url'], title=content['title'], text=content['text'],
             image_urls=content['images'], checksum=content['checksum'], load_status='загружен', analysis_status='ожидает анализа',
             source_type='загруженный источник',
@@ -278,6 +297,14 @@ def save_document(session, candidate, content):
         for result_id in search_ids:
             if not session.get(DocumentSearchLink,(doc.id,result_id)):
                 session.add(DocumentSearchLink(document_id=doc.id,result_id=result_id))
+    else:
+        # История версий: строки с иным checksum остаются отдельными версиями;
+        # совпавшее содержимое — повторное подтверждение актуальности, срок
+        # актуальности отсчитывается от этой проверки.
+        doc.fetched_at = utcnow()
+        doc.load_status = 'загружен'
+        if content.get('title') and not doc.title:
+            doc.title = content['title']
     if not session.get(CandidateDocument, (candidate.id, doc.id)):
         session.add(CandidateDocument(candidate_id=candidate.id, document_id=doc.id)); session.flush()
     if doc.load_status == 'загружен':

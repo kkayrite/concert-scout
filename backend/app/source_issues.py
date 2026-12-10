@@ -156,14 +156,16 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
     session.flush()
     return closed
 
-def record_success(session, doc, candidate_id, job_id):
+def record_success(session, doc, candidate_id, job_id, note: str | None = None):
     state=session.get(SourceAssessment,doc.id)
     if not state:
         state=SourceAssessment(document_id=doc.id,attempt_count=0); session.add(state)
     state.availability='доступен'; state.loading='загружен'; state.extraction='успешно'
     state.last_attempt=utcnow(); state.attempt_count=(state.attempt_count or 0)+1
     state.last_error=None; state.error_code=None
-    session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='успешно'))
+    # ``note`` — причина повторной загрузки (история версий и обоснований);
+    # обычная первая загрузка остаётся без примечания.
+    session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='успешно',message=note))
     session.flush()
 
 def record_failure(session, candidate_id, job_id, url, exc, phase='загрузка'):
