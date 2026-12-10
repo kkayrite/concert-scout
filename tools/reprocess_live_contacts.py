@@ -95,6 +95,25 @@ def main():
                 if contact.checked_at else None,
                 'status': None}
 
+    def _mark_shared_affiliation(contact, record):
+        """Общий контакт системы ЦБС (реквизиты в шапке/подвале страниц ЦБС,
+        E8-03/P1-07): если принадлежность НЕ решалась вручную
+        (affiliation == 'не установлено'), явно обозначить контакт как
+        контакт головной организации/библиотечной системы. Ручное решение о
+        подтверждённости данных (confirmed_at) не изменяется; само изменение
+        принадлежности документируется в архиве и остаётся предметом задачи
+        повторной ручной проверки."""
+        value = contact.phone or contact.email
+        if (value in SHARED_CBS_VALUES
+                and (contact.affiliation or 'не установлено') == 'не установлено'):
+            record['affiliation_before'] = contact.affiliation
+            contact.affiliation = 'головная организация'
+            record['affiliation_after'] = 'головная организация'
+            record['affiliation_basis'] = ('общий контакт системы ЦБС '
+                                            '(реквизиты шапки/подвала)')
+            return True
+        return False
+
     def _recheck_task(session, institution_id, doc, candidate_ids):
         """Задача повторной ручной проверки для неоднозначной записи."""
         candidate_id = candidate_ids[0] if candidate_ids else None
@@ -136,6 +155,10 @@ def main():
         # удалённые строки — ведём собственный учёт, чтобы не дублировать
         # записи отчёта и не вызывать повторное удаление.
         seen_ids: set[int] = set()
+        # URL страниц системы ЦБС, обработанных инструментом: автоматический
+        # общий контакт, оставшийся НА НИХ, — ошибка обработки (фатально);
+        # на страницах вне ЦБС он сохранён по области исправления (warning).
+        cbs_doc_urls: set[str] = set()
         for inst in institutions:
             candidate_ids = s.scalars(select(CandidateInstitution.candidate_id).where(
                 CandidateInstitution.institution_id == inst.id)).all()
@@ -159,6 +182,8 @@ def main():
                 # присвоение контакта филиалу заведомо недостоверно (LIVE-01).
                 cbs_page = ('централизованная библиотечная система' in text.lower()
                             or any(m in title for m in BRANCH_MARKERS))
+                if cbs_page:
+                    cbs_doc_urls.add(doc.url)
                 values = set(dict.fromkeys(
                     EMAIL_RE.findall(text) + PHONE_RE.findall(text)))
                 page_contacts = s.scalars(select(Contact).where(
@@ -173,8 +198,10 @@ def main():
                     if contact.confirmed_at is not None:
                         # Ручное решение защищено независимо от значения
                         # принадлежности (P1-02): поле affiliation не является
-                        # признаком автоматического создания.
+                        # признаком автоматического создания. Подтверждённость
+                        # данных и принадлежность — разные свойства (E8-03).
                         record['status'] = 'защищён (ручное решение)'
+                        _mark_shared_affiliation(contact, record)
                         report['removed_contacts'].append(record)
                         protected_total += 1
                         inst_report['protected_manual'] += 1
@@ -183,6 +210,7 @@ def main():
                         # системе ЦБС, автоматическое присвоение там не
                         # является известной ошибкой — запись сохраняется.
                         record['status'] = 'сохранён (вне области ЦБС)'
+                        _mark_shared_affiliation(contact, record)
                         report['removed_contacts'].append(record)
                         out_of_scope_total += 1
                         inst_report['out_of_scope'] += 1
@@ -201,6 +229,7 @@ def main():
                         # передаётся на повторную ручную проверку.
                         record['status'] = ('сохранён (неоднозначно; создана '
                                             'задача повторной проверки)')
+                        _mark_shared_affiliation(contact, record)
                         report['removed_contacts'].append(record)
                         _recheck_task(s, inst.id, doc, candidate_ids)
                         ambiguous_total += 1
@@ -238,6 +267,13 @@ def main():
         # автоматического присвоения общего контакта (обработка не сработала).
         manual_leaks = [c for c in shared_rows if c.confirmed_at is not None]
         auto_leaks = [c for c in shared_rows if c.confirmed_at is None]
+        # Фатальна только ошибка обработки: автоматический общий контакт,
+        # оставшийся на обработанной странице ЦБС. Сохранённые вне области
+        # ЦБС — предупреждение (запись защищена областью исправления).
+        auto_fatal = [c for c in auto_leaks
+                      if (c.source_url or '') in cbs_doc_urls]
+        auto_kept = [c for c in auto_leaks
+                     if (c.source_url or '') not in cbs_doc_urls]
         for contact in manual_leaks:
             doc = s.scalars(select(SourceDocument).where(
                 SourceDocument.url == contact.source_url)).first()
@@ -288,7 +324,10 @@ def main():
              if c.confirmed_at else None} for c in manual_leaks]
         report['checks']['shared_cbs_contacts_auto'] = [
             {'institution_id': c.institution_id, 'phone': c.phone,
-             'email': c.email} for c in auto_leaks]
+             'email': c.email} for c in auto_fatal]
+        report['checks']['shared_cbs_contacts_auto_kept'] = [
+            {'institution_id': c.institution_id, 'phone': c.phone,
+             'email': c.email, 'source_url': c.source_url} for c in auto_kept]
 
     (out_dir / 'removed-contacts.json').write_text(
         json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -335,7 +374,8 @@ def main():
     # общие контакты). Ручные решения защищены: конфликт сведений отражается
     # как предупреждение с задачей повторной проверки, инструмент завершается
     # успешно (седьмая приёмка).
-    auto_leaks = report['checks'].get('shared_cbs_contacts_auto') or []
+    auto_fatal = report['checks'].get('shared_cbs_contacts_auto') or []
+    auto_kept = report['checks'].get('shared_cbs_contacts_auto_kept') or []
     manual_leaks = report['checks'].get('shared_cbs_contacts_manual') or []
     api_leaks = report['checks'].get('api_shared_contact_leaks') or []
     xlsx_leaks = report['checks'].get('xlsx_shared_contact_leaks') or []
@@ -343,18 +383,25 @@ def main():
     if manual_leaks or api_leaks or xlsx_leaks:
         warnings.append({
             'reason': 'вручную подтверждённые общие контакты ЦБС присутствуют '
-                      'в реестре/выгрузке; ручное решение не изменялось, '
-                      'создана задача повторной ручной проверки',
+                      'в реестре/выгрузке; решение о подтверждённости данных '
+                      'не изменялось, принадлежность обозначена как головная '
+                      'организация, создана задача повторной ручной проверки',
             'manual_contacts': manual_leaks,
             'api_rows': api_leaks, 'xlsx_rows': xlsx_leaks})
+    if auto_kept:
+        warnings.append({
+            'reason': 'автоматические общие контакты ЦБС сохранены на '
+                      'страницах вне области исправления; принадлежность '
+                      'обозначена как головная организация',
+            'contacts': auto_kept})
     report['warnings'] = warnings
     (out_dir / 'reprocess-report.json').write_text(
         json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')
     print(json.dumps(report['totals'], ensure_ascii=False))
     print(json.dumps(report['checks'], ensure_ascii=False, indent=1)[:1200])
-    if auto_leaks:
+    if auto_fatal:
         raise SystemExit('ОШИБКА: обработка не устранила автоматические общие '
-                         'контакты ЦБС: ' + repr(auto_leaks))
+                         'контакты ЦБС на страницах ЦБС: ' + repr(auto_fatal))
     if warnings:
         print('ПРЕДУПРЕЖДЕНИЕ: защищённое ручное решение содержит общий '
               'контакт ЦБС — см. warnings в reprocess-report.json '
