@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import select
 
 from . import backlog, job_states, provenance, research_budget, research_context, settings_service
-from .claims_service import add_concert_evidence, find_subject_anchor
+from .claims_service import add_concert_evidence, add_music_event_evidence, find_subject_anchor
 from .database import SessionLocal
 from .models import Institution
 from .provider_errors import (AllProvidersUnavailable, ProviderUnavailable,
@@ -248,7 +248,11 @@ async def _process_event(job_id: int, payload: dict, institution_id: int,
                                      job_id=job_id, call=call)
                 return
             except ValueError:
-                continue
+                try:
+                    add_music_event_evidence(session, institution, doc, passage.strip())
+                    return
+                except ValueError:
+                    continue
     raise ValueError('Не найдено точное подтверждение концерта в публикации')
 
 

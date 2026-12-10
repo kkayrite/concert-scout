@@ -13,9 +13,10 @@ from urllib.parse import urljoin, urlsplit, urldefrag
 from urllib.robotparser import RobotFileParser
 import httpx
 from bs4 import BeautifulSoup
-from sqlalchemy import select
+from sqlalchemy import select, func, inspect
+from .database import Base
 from .models import Contact, Institution, Source
-from .research_models import InstitutionCandidate, CandidateDocument, CandidateInstitution, InstitutionDuplicate, SourceDocument, ManualReviewTask, ContactCandidate
+from .research_models import InstitutionCandidate, CandidateDocument, CandidateInstitution, InstitutionDuplicate, SourceDocument, ManualReviewTask, ContactCandidate, DocumentSearchLink
 from .research_service import normalized
 from .source_issues import auto_close_tasks
 from .timeutil import utcnow
@@ -66,6 +67,19 @@ def category_supported(category, title):
 USER_AGENT = 'ConcertScout/0.1 (+local public source research)'
 MAX_BYTES = 2_000_000
 
+
+def _next_institution_id(session):
+    """Never attach legacy orphan rows to a newly created institution."""
+    maximum = session.scalar(select(func.max(Institution.id))) or 0
+    available = set(inspect(session.get_bind()).get_table_names())
+    for table in Base.metadata.tables.values():
+        if table.name not in available:
+            continue
+        for column in table.columns:
+            if any(fk.target_fullname == 'institutions.id' for fk in column.foreign_keys):
+                maximum = max(maximum, session.scalar(select(func.max(column))) or 0)
+    return maximum + 1
+
 EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
 PHONE_RE = re.compile(r'(?:\+7|8)[\s(]*\d{3}[)\s]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2}')
 BRANCH_MARKERS = ('филиал', 'отделение', 'представительство')
@@ -95,7 +109,7 @@ def _affiliation_near(text: str, value: str) -> str | None:
     return None
 
 
-def extract_contacts(session, institution, doc, candidate):
+def extract_contacts(session, institution, doc, candidate, section_text=None):
     """Извлекает телефон/email как КОНДИДАТЫ проверки (ContactCandidate).
 
     Обнаружение контакта отделяется от подтверждения его принадлежности:
@@ -107,9 +121,9 @@ def extract_contacts(session, institution, doc, candidate):
     ошибочных сведений (до подтверждения контакт не публикуется и не
     выгружается).
     """
-    text = doc.text or ''
+    text = section_text if section_text is not None else (doc.text or '')
     title = (doc.title or '').lower()
-    page_branch = any(m in title for m in BRANCH_MARKERS)
+    page_branch = section_text is not None or any(m in title for m in BRANCH_MARKERS)
     created = 0
     for kind, values in (('email', list(dict.fromkeys(EMAIL_RE.findall(text)))[:5]),
                          ('phone', list(dict.fromkeys(PHONE_RE.findall(text)))[:5])):
@@ -258,6 +272,12 @@ def save_document(session, candidate, content):
             source_type='загруженный источник',
             content_type=content.get('content_type'), page_count=content.get('page_count'))
         session.add(doc); session.flush()
+        search_ids=session.scalars(select(DocumentSearchLink.result_id).join(
+            SourceDocument,SourceDocument.id==DocumentSearchLink.document_id
+        ).where(SourceDocument.canonical_url==content['url'],SourceDocument.id!=doc.id)).all()
+        for result_id in search_ids:
+            if not session.get(DocumentSearchLink,(doc.id,result_id)):
+                session.add(DocumentSearchLink(document_id=doc.id,result_id=result_id))
     if not session.get(CandidateDocument, (candidate.id, doc.id)):
         session.add(CandidateDocument(candidate_id=candidate.id, document_id=doc.id)); session.flush()
     if doc.load_status == 'загружен':
@@ -272,12 +292,32 @@ def identify_candidate(session, candidate, doc, requested_locality):
     text = normalized(doc.text)
     name = normalized(candidate.name)
     locality = normalized(requested_locality)
-    if not name or len(name) < 12 or name not in text: return None
+    if not name or len(name) < 12: return None
     # Require the page title to identify this institution itself, not just mention it.
     title=re.sub(r'^\s*(контакты|о нас|адрес|contacts)\s*[-–—|:]\s*','',doc.title or '',flags=re.I)
-    if not normalized(title).startswith(name): return None
+    title_match = name in text and normalized(title).startswith(name)
+    if not title_match:
+        # A catalogue may list several branches in one document. Require one
+        # unambiguous numbered library heading and the address in its own
+        # bounded section; never treat the catalogue title as the venue name.
+        number = re.search(r'№\s*(\d+)', candidate.name or '')
+        if not number or 'библиотек' not in normalized(candidate.category):
+            return None
+        headings = list(re.finditer(r'библиотек[а-яё]*\s*[-–—]?\s*(?:филиал)?\s*№\s*(\d+)\b', doc.text or '', re.I))
+        matches = [i for i,h in enumerate(headings) if h.group(1) == number.group(1)]
+        if len(matches) != 1: return None
+        i = matches[0]
+        start = headings[i].start()
+        end = min(headings[i+1].start() if i+1 < len(headings) else len(doc.text), start + 1200)
+        raw_section = doc.text[start:end]
+        parent = re.search(r'№\s*\d+\s+(.{3,60}?)\s+Адрес учреждения\s*:', raw_section, re.I)
+        if not parent or normalized(parent.group(1)) not in normalized(title):
+            return None
+        section = normalized(raw_section)
+        if not candidate.address or normalized(candidate.address) not in section or locality not in section:
+            return None
     if not locality or locality not in text or locality not in normalized(candidate.locality): return None
-    if not category_supported(candidate.category, title): return None
+    if not category_supported(candidate.category, title if title_match else doc.text[start:end]): return None
     if not candidate.address or normalized(candidate.address) not in text: return None
     same_name = [i for i in session.scalars(select(Institution).where(~Institution.id.in_(select(InstitutionDuplicate.duplicate_id)))).all()
                  if normalized(i.name) == name and locality in normalized(i.locality)]
@@ -291,7 +331,7 @@ def identify_candidate(session, candidate, doc, requested_locality):
         candidate.status='обнаружено возможное совпадение'; return None
     if existing and session.scalar(select(InstitutionCandidate.id).where(InstitutionCandidate.legacy_id==existing[0].id)) and not session.scalar(select(CandidateInstitution.candidate_id).where(CandidateInstitution.institution_id==existing[0].id)):
         candidate.status='обнаружено возможное совпадение'; candidate.possible_duplicates=[existing[0].id]; return None
-    institution = existing[0] if existing else Institution(name=candidate.name, category=candidate.category,
+    institution = existing[0] if existing else Institution(id=_next_institution_id(session),name=candidate.name, category=candidate.category,
         locality=requested_locality, address=candidate.address, research_status='требует ручной проверки', score=0, completeness=0)
     if not existing: session.add(institution); session.flush()
     link=session.get(CandidateInstitution,candidate.id)
@@ -308,6 +348,6 @@ def identify_candidate(session, candidate, doc, requested_locality):
     auto_close_tasks(session, candidate_id=candidate.id,
                      confirming_document_id=doc.id,
                      comment='Закрыто автоматически: идентичность подтверждена точным совпадением с загруженным источником.')
-    extract_contacts(session, institution, doc, candidate)
+    extract_contacts(session, institution, doc, candidate, None if title_match else raw_section)
     session.flush()
     return institution

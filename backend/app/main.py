@@ -499,7 +499,7 @@ def runs(db:Session=Depends(get_db)):
 def export_xlsx(db:Session=Depends(get_db)):
     if not db.scalar(select(func.count()).select_from(Institution).where(verified_only())):
         raise HTTPException(404, "Реестр пуст: нет данных для экспорта")
-    book=Workbook(); sheet=book.active; sheet.title="Площадки"; sheet.append(["Название","Город","Категория","Адрес","Сайт","Контакты","Источники","Подтверждённый рейтинг","Полнота","Статус переговоров"])
+    book=Workbook(); sheet=book.active; sheet.title="Площадки"; sheet.append(["Название","Город","Категория","Адрес","Сайт","Контакты","Источники","Подтверждённый рейтинг","Полнота","Статус переговоров","Музыкальное мероприятие","Цитата"])
     def safe(value):
         return "'"+value if isinstance(value,str) and value.lstrip().startswith(('=','+','-','@')) else value
     for x in db.scalars(select(Institution).where(verified_only()).order_by(Institution.name)):
@@ -512,6 +512,8 @@ def export_xlsx(db:Session=Depends(get_db)):
             for c in x.contacts]))
         evidence_urls=db.scalars(select(SourceDocument.url).join(Evidence,Evidence.document_id==SourceDocument.id).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(Claim,Claim.id==ClaimEvidence.claim_id).where(Claim.institution_id==x.id)).all()
         sources='; '.join(dict.fromkeys([s.url for s in x.sources]+list(evidence_urls)))
-        sheet.append([safe(v) for v in [x.name,x.locality,x.category,x.address,x.website,contacts,sources,scores['confirmed'],scores['completeness'],x.crm_status]])
+        music=db.scalar(select(Claim).where(Claim.institution_id==x.id,Claim.kind=='music_event',Claim.status=='подтверждено'))
+        quotation=db.scalar(select(Evidence.quotation).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).where(ClaimEvidence.claim_id==music.id,ClaimEvidence.relation=='подтверждает')) if music else None
+        sheet.append([safe(v) for v in [x.name,x.locality,x.category,x.address,x.website,contacts,sources,scores['confirmed'],scores['completeness'],x.crm_status,'подтверждено' if music else 'не установлено',quotation]])
     data=BytesIO(); book.save(data); data.seek(0)
     return StreamingResponse(data,media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":"attachment; filename=concert-scout.xlsx"})
