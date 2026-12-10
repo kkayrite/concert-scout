@@ -99,6 +99,41 @@ async def new_research(body: ResearchRequest, db: Session = Depends(get_db)):
     dispatch_due(BASE_DIR)
     return {'id': job.id, 'status': job.status}
 
+@app.post('/api/research-jobs/{job_id}/continue', status_code=202)
+def continue_research(job_id: int, db: Session = Depends(get_db)):
+    """Штатное продолжение содержательного исследования накопленных
+    результатов корневого задания (§ преемственности): новое задание со
+    свежим бюджетом, связанным с корнем через ``continues_root`` и ссылки
+    на уже найденные учреждения. Повторный discovery не выполняется;
+    сохранённые актуальные документы переиспользуются без сетевых загрузок;
+    исчерпанный бюджет исходного задания не сбрасывается."""
+    from .timeutil import utcnow as _utcnow
+    job = db.get(ResearchJob, job_id)
+    if job is None:
+        raise HTTPException(404, 'Задание не найдено')
+    root_id = job.id if job.kind != 'backlog' else (job.parent_job_id or job.id)
+    root = db.get(ResearchJob, root_id)
+    if root is None:
+        raise HTTPException(404, 'Корневое задание не найдено')
+    root_result = dict(root.result or {})
+    child = ResearchJob(
+        provider=settings_service.effective()['provider_mode'],
+        task=(f'Продолжение содержательного исследования учреждений корневого '
+              f'задания #{root_id}: история музыкальных мероприятий, наличие '
+              f'акустического инструмента, участие внешних исполнителей, '
+              f'условия выступлений, наличие аудитории, корректные контакты. '
+              f'Повторный поиск площадок не требуется; используй сохранённые '
+              f'источники и ранее выполненные направления.'),
+        requested_locality=root.requested_locality,
+        status=job_states.QUEUED, kind='backlog', parent_job_id=None,
+        attempt_count=0, next_attempt_at=_utcnow(),
+        result={'continues_root': root_id,
+                'identified': list(root_result.get('identified', [])),
+                'events_done': list(root_result.get('events_done', []))})
+    db.add(child); db.commit(); db.refresh(child)
+    dispatch_due(BASE_DIR)
+    return {'id': child.id, 'status': child.status, 'continues_root': root_id}
+
 @app.get('/api/research-jobs')
 def research_jobs(db: Session = Depends(get_db)):
     return [_job_dict(j) for j in db.scalars(

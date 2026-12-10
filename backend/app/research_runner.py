@@ -396,6 +396,10 @@ async def _drain_candidates(provider: ResearchProvider, job_id: int, root: int,
         rows = backlog.pending(session, root, 'candidate', slots)
         row_ids = [(row.id, row.candidate_id) for row in rows]
     for row_id, candidate_id in row_ids:
+        if not _candidates_may_run(root):
+            # Приоритет содержательного исследования: строки очереди
+            # остаются pending и будут обработаны продолжением.
+            break
         with SessionLocal.begin() as session:
             row = session.get(backlog.ResearchBacklog, row_id)
             if candidate_id is None:
@@ -406,11 +410,9 @@ async def _drain_candidates(provider: ResearchProvider, job_id: int, root: int,
         failures.extend(problems)
         with SessionLocal.begin() as session:
             job = session.get(ResearchJob, job_id)
-            result = _result(job)
-            for institution_id, name, locality, cid in identified:
-                result = _add_identified(result, institution_id, name, locality, cid)
             job.processed_count = (job.processed_count or 0) + 1
-            _remember(job, identified=result.get('identified', []))
+            if identified:
+                _write_identified_tree(session, job, identified)
             row = session.get(backlog.ResearchBacklog, row_id)
             if row:
                 backlog.mark_processed(session, row, '; '.join(problems) if problems else None)
@@ -599,18 +601,33 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
                 _remember(job, search_plan=new_plan, deferred=len(deferred),
                           discovery_call_id=call.id)
             used += 1
+            # Чередование этапов: пока бюджет загрузок близок к резерву,
+            # а содержательная работа ещё не выполнена, партия кандидатов
+            # откладывается в очередь — исследование уже найденных учреждений
+            # имеет приоритет перед бесконтрольным расширением выборки.
+            postponed: list[int] = []
             for candidate_id in immediate:
+                if not _candidates_may_run(root):
+                    postponed.append(candidate_id)
+                    continue
                 identified, problems = await _process_candidate(job_id, candidate_id)
                 failures.extend(problems)
                 with SessionLocal.begin() as session:
                     job = session.get(ResearchJob, job_id)
-                    current = _result(job)
-                    for institution_id, name, locality, cid in identified:
-                        current = _add_identified(current, institution_id, name,
-                                                 locality, cid)
-                    _remember(job, identified=current.get('identified', []))
                     job.processed_count = (job.processed_count or 0) + 1
+                    if identified:
+                        _write_identified_tree(session, job, identified)
                 used += 1
+            if postponed:
+                with SessionLocal.begin() as session:
+                    for candidate_id in postponed:
+                        backlog.enqueue(
+                            session, root_job_id=root, parent_job_id=job_id,
+                            kind='candidate',
+                            dedupe_key=f'candidate:{candidate_id}',
+                            candidate_id=candidate_id)
+                    _remember(session.get(ResearchJob, job_id),
+                              deferred_immediate=len(postponed))
             if stale >= stale_limit:
                 reason = 'stale_no_new_results'
                 break
@@ -689,6 +706,9 @@ async def _research_events(provider: ResearchProvider, job_id: int, root: int,
             _remember(job, events_done=current['events_done'],
                       events_call_id=call.id)
             _note_provider(job, provider)
+            # Состояние дерева: отметка видна корневому заданию и
+            # последующим продолжениям (нет повторных вызовов и дублей).
+            _add_events_done_tree(session, job, institution_id)
         for event in immediate:
             try:
                 await _process_event(job_id, event.model_dump(mode='json'), institution_id,
@@ -707,6 +727,108 @@ def _pending_counts(root: int) -> tuple[int, int]:
     with SessionLocal() as session:
         return (backlog.pending_count(session, root, 'candidate'),
                 backlog.pending_count(session, root, 'event'))
+
+
+# ---------------------------------------------------------------------------
+# Преемственность заданий и чередование этапов (P0 после живой приёмки).
+# Состояние дерева (identified/events_done) принадлежит корневому заданию:
+# дочернее задание continuation читает результаты корневого исследования, а
+# не собственный пустой контекст, и не начинает выполненные этапы заново.
+# ---------------------------------------------------------------------------
+
+def _tree_owner(session, job):
+    """Задание-владелец разделяемого состояния дерева заданий."""
+    if job is None:
+        return None
+    if job.kind == 'backlog' and job.parent_job_id:
+        root = session.get(ResearchJob, job.parent_job_id)
+        if root is not None:
+            return root
+    return job
+
+
+def _write_identified_tree(session, job, entries: list[tuple]) -> None:
+    """Идентифицированные учреждения — в результат текущего задания и в
+    состояние корня дерева (без дублей; существующие связи заданий не
+    копируют данные, а используют общие записи)."""
+    owner = _tree_owner(session, job)
+    targets = [job] if owner is None or owner.id == job.id else [job, owner]
+    for target in targets:
+        result = _result(target)
+        changed = False
+        for institution_id, name, locality, candidate_id in entries:
+            if any(item['institution_id'] == institution_id
+                   for item in result.get('identified', [])):
+                continue
+            result = _add_identified(result, institution_id, name, locality,
+                                     candidate_id)
+            changed = True
+        if changed:
+            target.result = result
+            target.updated_at = utcnow()
+
+
+def _add_events_done_tree(session, job, institution_id: int) -> None:
+    """Отметка выполненного направления мероприятий в состоянии дерева."""
+    owner = _tree_owner(session, job)
+    targets = [job] if owner is None or owner.id == job.id else [job, owner]
+    for target in targets:
+        result = _result(target)
+        done = list(result.get('events_done', []))
+        if institution_id not in done:
+            done.append(institution_id)
+            result['events_done'] = done
+            target.result = result
+            target.updated_at = utcnow()
+
+
+def _document_reserve(limit: int) -> int:
+    reserve = int(settings_service.effective().get('document_research_reserve') or 0)
+    return max(0, min(reserve, limit // 2)) if limit > 0 else 0
+
+
+def _documents_left(root: int) -> int | None:
+    settings = settings_service.effective()
+    limit = int(settings.get('max_documents_per_job') or 0)
+    if limit <= 0:
+        return None
+    with SessionLocal() as session:
+        return limit - research_budget.snapshot(session, root)['document_loads']
+
+
+def _substantive_work_pending(root: int) -> bool:
+    """Есть ли незавершённая содержательная работа (исследование мероприятий
+    уже обнаруженных учреждений), для которой резервируется часть бюджета."""
+    with SessionLocal() as session:
+        if backlog.pending_count(session, root, 'event') > 0:
+            return True
+        owner = _tree_owner(session, session.get(ResearchJob, root))
+        result = _result(owner) if owner is not None else {}
+        done = set(result.get('events_done', []))
+        unfinished = [entry for entry in (result.get('identified') or [])
+                      if entry.get('institution_id') not in done]
+        if not unfinished:
+            return False
+        settings = settings_service.effective()
+        ev_limit = int(settings.get('max_event_calls_per_job') or 0)
+        snap = research_budget.snapshot(session, root)
+        if ev_limit > 0 and snap['event_calls'] >= ev_limit:
+            return False
+        return True
+
+
+def _candidates_may_run(root: int) -> bool:
+    """Чередование этапов: discovery и идентификация не расходуют весь бюджет
+    загрузок, пока есть незавершённая содержательная работа; когда её нет —
+    ограничений нет (резерв не блокирует прогресс)."""
+    left = _documents_left(root)
+    if left is None:
+        return True
+    settings = settings_service.effective()
+    limit = int(settings.get('max_documents_per_job') or 0)
+    if left > _document_reserve(limit):
+        return True
+    return not _substantive_work_pending(root)
 
 
 def _create_continuation(root: int, current_job_id: int, provider_name: str,
@@ -765,20 +887,29 @@ async def execute_job(job_id: int, workdir: Path):
                                         result, failures)
 
         with SessionLocal() as session:
-            done = set(_result(session.get(ResearchJob, job_id)).get('events_done', []))
-            entries = list(_result(session.get(ResearchJob, job_id)).get('identified', []))
-        if entries and batch - used > 0:
+            # Состояние дерева заданий: дочернее задание continuation
+            # видит учреждения и выполненные направления корневого
+            # исследования, а не собственный пустой контекст.
+            owner = _tree_owner(session, session.get(ResearchJob, job_id))
+            done = set(_result(owner).get('events_done', [])) if owner else set()
+            entries = list(_result(owner).get('identified', [])) if owner else []
+        if entries:
+            # Содержательный этап — собственная партия: его ограничивают
+            # бюджеты event_call/document_load, а не остаток batch после
+            # discovery-шагов (иначе исследования мероприятий не начинались).
             used += await _research_events(provider, job_id, root, entries, done,
-                                           max(0, batch - used), result, failures)
+                                           batch, result, failures)
 
         used += await _drain_events(provider, job_id, root, max(0, batch - used), failures)
 
         candidate_pending, event_pending = _pending_counts(root)
         with SessionLocal() as session:
             current = session.get(ResearchJob, job_id)
-            unfinished = [entry for entry in _result(current).get('identified', [])
+            owner = _tree_owner(session, current) or current
+            owner_result = _result(owner)
+            unfinished = [entry for entry in owner_result.get('identified', [])
                           if entry['institution_id'] not in
-                          set(_result(current).get('events_done', []))]
+                          set(owner_result.get('events_done', []))]
         needs_more = candidate_pending > 0 or event_pending > 0 or bool(unfinished)
         if needs_more:
             child_id = _create_continuation(root, job_id, provider_name or 'codex',
