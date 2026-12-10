@@ -1,61 +1,66 @@
 # HANDOVER — Concert Scout (передача проекта)
 
-> ## Актуальная передача — шестой цикл, 10.12.2026 (агент Qwen)
+> ## Актуальная передача — седьмой цикл, 10.12.2026 (агент Qwen)
 >
 > - Рабочий каталог: `E:/work/work2/concert-scout-live-acceptance` (изолированный
 >   клон; основной каталог `E:/work/work2/concert-scout` не изменялся).
-> - Ветка: `fix/fourth-acceptance`; tip для приёмки: `7a88974`
->   (базовый коммит 5-й приёмки `966b57f`, A5-01 `e70a95c`, 5-й цикл `a2e0a6c`…
->   `4c74a25`).
-> - Шестая независимая приёмка `4c74a25` — NO GO (P1-01, P1-02). Исправления
->   (ожидают независимой приёмки, статус готовности не повышен):
->   - `7263dc1` P1-01: `POST /api/research-jobs/{id}/continue` — асинхронный
->     обработчик (dispatch_due требует event loop), идемпотентная повторная
->     отправка (`duplicate=True`); тот же класс дефекта устранён у `/resume` и
->     `PATCH /api/provider-settings`. Живая HTTP-проверка на собственном
->     экземпляре (порт 18020, временная БД): 202 + фактическое выполнение
->     COMPLETED, конкурентные запросы → одно задание, перезапуск → восстановление.
->   - `7a88974` P1-02: инструмент повторной обработки защищает ручные решения
->     по `confirmed_at` независимо от affiliation; исправляются только
->     достоверно автоматические ошибки на страницах ЦБС/филиалов; неоднозначные
->     записи сохраняются + задача повторной проверки; архив с полной историей
->     верификации и статусами; идемпотентность.
-> - Изменённые компоненты (5-й цикл): `backend/app/` (research_runner,
->   provider_router, provenance, codex_provider, source_verification,
->   source_issues, candidate_research, settings_service, schema_migration,
->   research_models, image_research, main); тесты `test_provider_fallback`,
->   `test_live_contacts_regression`, `test_document_reuse`,
->   `test_research_continuity`, `test_sixth_continue_endpoint`,
->   `test_sixth_reprocess_contacts`; стенд
->   `backend/tests/fixtures/live_cbs_pages.json`; инструмент
->   `tools/reprocess_live_contacts.py`.
-> - Результат тестирования: полный прогон **136 passed, 9 warnings**; frontend
->   `tsc -b && vite build` успешно (6-й цикл frontend не изменял). IMPORTANT:
->   для тестов используйте venv
+> - Ветка: `fix/fourth-acceptance`; tip для приёмки: `bdee969`
+>   (цепочка: `966b57f` → `e70a95c` → цикл 5 `a2e0a6c`…`4c74a25` → цикл 6
+>   `7263dc1`, `7a88974`, `9629772` → цикл 7 `24bce51`, `bdee969`).
+> - Седьмая независимая приёмка `9629772` — NO GO. Исправления (ожидают
+>   независимой приёмки, статус готовности не повышен):
+>   - `24bce51` P1-03: `/continue` — идентификатор операции (`Idempotency-Key`,
+>     `result.operation_id`): повтор с тем же ключом возвращает то же задание
+>     при ЛЮБОМ состоянии; активное продолжение (QUEUED, RUNNING,
+>     WAITING_PROVIDER, WAITING_QUOTA, RETRY_SCHEDULED, PAUSED,
+>     PARTIALLY_COMPLETED) и активное внутреннее продолжение возвращаются как
+>     есть (защита оплачиваемой работы, ключ привязывается при возврате);
+>     завершённые циклы (COMPLETED/FAILED/CANCELLED) не блокируют новое
+>     намеренное продолжение; `/resume` остаётся отдельным маршрутом.
+>     Ответ: `id/status/continues_root/duplicate/reason` (created,
+>     idempotency_key, active_continuation, internal_continuation).
+>   - `bdee969` P1-04: инструмент повторной обработки: вручную подтверждённый
+>     общий контакт ЦБС — предупреждение + задача повторной проверки
+>     (или комментарий к существующей задаче), а не фатальная ошибка;
+>     фатальной осталась только ошибка обработки (автоматические общие
+>     контакты). Матрица сочетаний и идемпотентность — в тех же тестах.
+> - Изменённые компоненты: `backend/app/main.py` (эндпоинт `/continue`,
+>   `Request`/Idempotency-Key), `tools/reprocess_live_contacts.py` (вердикт о
+>   ручных решениях), тесты `test_sixth_continue_endpoint.py` (20),
+>   `test_sixth_reprocess_contacts.py` (2). Components цикла 5 — см.
+>   историю в реестре дефектов.
+> - Результат тестирования: полный прогон **154 passed, 9 warnings**; frontend
+>   не изменялся в этом цикле (UI для `/continue` отсутствует — маршрут
+>   API-only, расширение функциональности запрещено; сборка предыдущей
+>   проверки действительна). IMPORTANT: для тестов используйте venv
 >   `E:/work/work2/concert-scout-regressions/backend/.venv` (в нём есть
 >   python-multipart; venv основной копии не подходит для test_image_endpoint).
-> - Оставшиеся задачи: седьмая независимая приёмка `7a88974`; живой прогон с
->   новыми настройками (`document_max_age_hours`, `document_research_reserve`)
->   и продолжение шести учреждений через `/api/research-jobs/{id}/continue`
+> - Живая проверка: собственный экземпляр backend (127.0.0.1:18020, временная
+>   БД) — сценарий зонда седьмой приёмки по реальному HTTP пройден (новый цикл
+>   после завершения, replay ключа, pause/resume/settings, журнал без ошибок).
+>   Экземпляры приёмки (18010/18011/18012) и их живые задания не затрагивались.
+> - Оставшиеся задачи: восьмая независимая приёмка `bdee969`; живой прогон с
+>   новыми настройками и продолжение шести учреждений через `/continue`
 >   (платные вызовы провайдеров — по решению владельца); ручная проверка
 >   контактов (24 кандидата, 12 задач); открытые пункты матрицы —
->   `docs/LIVE_TRACEABILITY.md`, `docs/DEFECT_REGISTRY.md` (цикл 6).
+>   `docs/LIVE_TRACEABILITY.md`, `docs/DEFECT_REGISTRY.md` (цикл 7).
 > - Известные ограничения: внутренние вызовы CLI не контролируемы (ADR-018);
->   полнота выборки не заявляется; сырые ответы хранятся только в локальной БД
->   (в журналы/экспорт/git не попадают); сетевой гейт загрузок — process-local
->   `asyncio.Lock` (штатный одиночный процесс с одним event loop; поддержка
->   нескольких процессов/циклов не заявлена — см. gate_probe шестой приёмки).
+>   полнота выборки не заявляется; сырые ответы хранятся только в локальной БД;
+>   сетевой гейт загрузок — process-local `asyncio.Lock` (штатный одиночный
+>   процесс с одним event loop; multi-process гарантия не заявлена);
+>   конкурентные POST `/continue` БЕЗ ключа при мгновенно завершающемся задании
+>   могут легитимно создать следующее продолжение (защита дублей действует в
+>   окне активности задания; для гарантированного replay используйте
+>   `Idempotency-Key`).
 > - Тестовые данные: контрольная точка `research-work/checkpoint-live-20261210/`
->   (не изменять; `live-snapshot.db`, integrity_check=ok), результаты повторной
->   обработки `research-work/reprocess-live-contacts/` (live-reprocessed.db,
->   live-final-reprocessed.xlsx, reprocess-report.json, removed-contacts.json —
->   пересозданы исправленным инструментом, хэши в LIVE_TRACEABILITY),
+>   (не изменять), результаты повторной обработки
+>   `research-work/reprocess-live-contacts/` (хэши в LIVE_TRACEABILITY),
 >   стенд контактов `backend/tests/fixtures/live_cbs_pages.json` (в git).
 > - Воспроизведение: тесты `cd backend; <regressions venv>\python.exe -m pytest -q
 >   -p no:cacheprovider`; повторная обработка контактов `python
 >   tools/reprocess_live_contacts.py --db
->   research-work\checkpoint-live-20261210\live-snapshot.db`; аудит живых
->   загрузок `tools/audit_live_attempts.py`; трассировка `docs/LIVE_TRACEABILITY.md`.
+>   research-work\checkpoint-live-20261210\live-snapshot.db`; трассировка
+>   `docs/LIVE_TRACEABILITY.md`.
 >
 
 > Ниже — историческая документация предыдущих точек передачи.
