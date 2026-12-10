@@ -156,14 +156,16 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
     session.flush()
     return closed
 
-def record_success(session, doc, candidate_id, job_id):
+def record_success(session, doc, candidate_id, job_id, note: str | None = None):
     state=session.get(SourceAssessment,doc.id)
     if not state:
         state=SourceAssessment(document_id=doc.id,attempt_count=0); session.add(state)
     state.availability='доступен'; state.loading='загружен'; state.extraction='успешно'
     state.last_attempt=utcnow(); state.attempt_count=(state.attempt_count or 0)+1
     state.last_error=None; state.error_code=None
-    session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='успешно'))
+    # ``note`` — причина повторной загрузки (история версий и обоснований);
+    # обычная первая загрузка остаётся без примечания.
+    session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='успешно',message=note))
     session.flush()
 
 def record_failure(session, candidate_id, job_id, url, exc, phase='загрузка'):
@@ -174,7 +176,7 @@ def record_failure(session, candidate_id, job_id, url, exc, phase='загруз�
     if not doc:
         doc=SourceDocument(url=url,canonical_url=url,load_status='не загружен')
         session.add(doc); session.flush()
-    if not session.get(CandidateDocument,(candidate_id,doc.id)):
+    if candidate_id is not None and not session.get(CandidateDocument,(candidate_id,doc.id)):
         session.add(CandidateDocument(candidate_id=candidate_id,document_id=doc.id)); session.flush()
     state=session.get(SourceAssessment,doc.id)
     if not state:
@@ -190,7 +192,7 @@ def record_failure(session, candidate_id, job_id, url, exc, phase='загруз�
     state.last_error=message; state.error_code=code
     session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='ошибка',error_code=code,message=message))
     task=session.scalar(select(ManualReviewTask).where(ManualReviewTask.document_id==doc.id,ManualReviewTask.candidate_id==candidate_id,ManualReviewTask.status.in_(['ожидает','отложено'])))
-    if not task:
+    if candidate_id is not None and not task:
         q_text=('Откройте публикацию и проверьте, состоялся ли концерт именно в этом учреждении.' if phase=='анализ' else 'Откройте источник и проверьте, относится ли он к учреждению и содержит ли полезные подтверждённые сведения.')
         subject=('состояние концерта' if phase=='анализ' else 'доступность источника')
         session.add(ManualReviewTask(document_id=doc.id,candidate_id=candidate_id,reason=message,

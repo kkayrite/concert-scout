@@ -31,8 +31,12 @@ upgrade()
 catalog='https://korolev-culture.ru/index/muk_quot_cbs_quot/0-21'
 event='https://dshikorolev.ru/page144347196.html'
 with SessionLocal.begin() as s:
-    candidate=s.get(InstitutionCandidate,8)
-    if not candidate or candidate.name!='Библиотека №12': raise RuntimeError('Unexpected candidate')
+    matches=s.scalars(select(InstitutionCandidate).where(
+        InstitutionCandidate.name == 'Библиотека №12',
+        InstitutionCandidate.locality.contains('Королёв'),
+        InstitutionCandidate.address.contains('Кирова'))).all()
+    if len(matches) != 1: raise RuntimeError(f'Expected one Library 12 candidate, found {len(matches)}')
+    candidate_id=matches[0].id
     run=SearchRun(parameters={'query':'Королёв библиотека №12 Кирова 5 централизованная библиотечная система'},status='completed')
     s.add(run);s.flush()
     result=RawSearchResult(run_id=run.id,provider='web search',query=run.parameters['query'],position=0,
@@ -40,26 +44,26 @@ with SessionLocal.begin() as s:
         snippet='Библиотека–филиал № 12 МБУК ЦБС',provider_response={'source':'web search','url':catalog,'position':'не установлена','raw_response':'сохранены только доступные поля'})
     doc=SourceDocument(url=catalog,canonical_url=catalog,load_status='не загружен',source_type='поисковый индекс')
     s.add_all([result,doc]);s.flush()
-    s.add_all([CandidateDocument(candidate_id=8,document_id=doc.id),DocumentSearchLink(document_id=doc.id,result_id=result.id)])
+    s.add_all([CandidateDocument(candidate_id=candidate_id,document_id=doc.id),DocumentSearchLink(document_id=doc.id,result_id=result.id)])
 
 async def run_live():
-    identified,errors=await _process_candidate(1,8)
+    identified,errors=await _process_candidate(1,candidate_id)
     if not identified: raise RuntimeError('No verified institution: '+repr(errors))
     institution_id=identified[0][0]
-    await _process_candidate(1,8)
+    await _process_candidate(1,candidate_id)
     with SessionLocal.begin() as s:
         user_link=SourceDocument(url=event,canonical_url=event,load_status='не загружен',
                                  source_type='ссылка пользователя')
         s.add(user_link);s.flush()
-        s.add(CandidateDocument(candidate_id=8,document_id=user_link.id))
+        s.add(CandidateDocument(candidate_id=candidate_id,document_id=user_link.id))
     source=await load_document(event)
     text=source['text']
     start=text.rfind('📚 25')
     end=text.find('🤵',start)
     if start<0 or end<0: raise RuntimeError('Event passage not found')
     quotation=text[start:end].strip()
-    await _process_event(1,{'url':event,'quotation':quotation,'subject_anchor':'библиотека'},institution_id,8,None)
-    await _process_event(1,{'url':event,'quotation':quotation,'subject_anchor':'библиотека'},institution_id,8,None)
+    await _process_event(1,{'url':event,'quotation':quotation,'subject_anchor':'библиотека'},institution_id,candidate_id,None)
+    await _process_event(1,{'url':event,'quotation':quotation,'subject_anchor':'библиотека'},institution_id,candidate_id,None)
     with SessionLocal() as s:
         inst=s.get(Institution,institution_id)
         claims=s.scalars(select(Claim).where(Claim.institution_id==inst.id)).all()

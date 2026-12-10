@@ -55,6 +55,9 @@ _ADDITIVE = {
         'schema_version': 'VARCHAR(60)',
         'validation_result': 'VARCHAR(60)',
     },
+    'provider_calls': {
+        'followup_provider': 'VARCHAR(60)',
+    },
 }
 
 
@@ -76,6 +79,42 @@ def upgrade() -> list[str]:
                 applied.append(f'{table}.{name}')
     # Самодостаточность миграции: новые таблицы создаются и миграцией
     # (checkfirst), а не только create_all при старте приложения.
-    from .research_models import ResearchBudget
+    from .research_models import ResearchBudget, ResearchOperationKey
     ResearchBudget.__table__.create(bind=engine, checkfirst=True)
+    ResearchOperationKey.__table__.create(bind=engine, checkfirst=True)
+    applied += _migrate_operation_keys()
+    return applied
+
+
+def _migrate_operation_keys() -> list[str]:
+    """Перенос ранее сохранённых ``result.operation_id`` в таблицу ключей
+    операции (идемпотентно; повторные запуски не создают дубликатов)."""
+    import json
+    from datetime import datetime, timezone
+    from sqlalchemy import inspect, text
+    applied = []
+    if 'research_jobs' not in set(inspect(engine).get_table_names()):
+        return applied
+    with engine.begin() as connection:
+        existing = {row[0] for row in connection.execute(
+            text('SELECT operation_key FROM research_operation_keys'))}
+        rows = connection.execute(
+            text('SELECT id, result FROM research_jobs WHERE result IS NOT NULL')).all()
+    for job_id, result in rows:
+        try:
+            data = json.loads(result) if isinstance(result, str) else result
+        except (TypeError, ValueError):
+            continue
+        key = (data or {}).get('operation_id') if isinstance(data, dict) else None
+        if not key or key in existing:
+            continue
+        with engine.begin() as connection:
+            connection.execute(
+                text('INSERT INTO research_operation_keys '
+                     '(operation_key, job_id, created_at) '
+                     'VALUES (:key, :job_id, :created)'),
+                {'key': str(key)[:200], 'job_id': job_id,
+                 'created': datetime.now(timezone.utc).isoformat(sep=' ')})
+        existing.add(key)
+        applied.append(f'operation_key:{job_id}')
     return applied

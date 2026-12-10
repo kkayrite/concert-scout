@@ -20,6 +20,12 @@ DEFAULTS = {
     'max_documents_per_job': 40,
     'max_event_calls_per_job': 50,
     'max_image_calls_per_job': 20,
+    # Срок актуальности сохранённого документа для повторного использования
+    # без сетевой загрузки (часы; 0 — всегда перезагружать) и резерв общего
+    # бюджета загрузок для содержательного исследования уже обнаруженных
+    # учреждений (этап мероприятий не ждёт бесконечного discovery).
+    'document_max_age_hours': 168,
+    'document_research_reserve': 8,
     # Итерации внутри направления исследования и порог «нет новых результатов».
     'direction_max_iterations': 3,
     'direction_stale_iterations': 2,
@@ -108,7 +114,8 @@ def _coerce(key: str, value):
     if key == 'vision_model':
         return str(value or '').strip()
     if key in ('batch_size', 'max_parallel_jobs', 'max_attempts',
-               'retry_base_seconds', 'retry_max_seconds', 'cooldown_seconds'):
+               'retry_base_seconds', 'retry_max_seconds', 'cooldown_seconds',
+               'document_max_age_hours', 'document_research_reserve'):
         number = int(value)
         limits = {
             'batch_size': (1, 50),
@@ -117,6 +124,8 @@ def _coerce(key: str, value):
             'retry_base_seconds': (1, 86400),
             'retry_max_seconds': (1, 604800),
             'cooldown_seconds': (1, 604800),
+            'document_max_age_hours': (0, 8760),
+            'document_research_reserve': (0, 1000),
         }
         low, high = limits[key]
         if not low <= number <= high:

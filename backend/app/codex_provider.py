@@ -2,13 +2,14 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import tempfile
 from abc import ABC, abstractmethod
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 from . import config
 from .isolation import isolated_workspace, minimal_env
 from .provenance import schema_version
@@ -19,6 +20,13 @@ RESEARCH_PROMPT_VERSION = 'research-v2'
 EVENT_PROMPT_VERSION = 'events-v2'
 IMAGE_PROMPT_VERSION = 'image-v1'
 
+def _unwrap_markdown_url(value):
+    """Accept only an entire, unambiguous Markdown link in a URL field."""
+    if not isinstance(value, str):
+        return value
+    match = re.fullmatch(r'\[[^\[\]\r\n]+\]\((https?://[^\s()<>]+)\)', value)
+    return match.group(1) if match else value
+
 class ResearchItem(BaseModel):
     model_config = ConfigDict(extra='forbid')
     name: str
@@ -27,6 +35,11 @@ class ResearchItem(BaseModel):
     address: str | None
     sources: list[HttpUrl]
     uncertainty: str
+
+    @field_validator('sources', mode='before')
+    @classmethod
+    def normalize_sources(cls, value):
+        return [_unwrap_markdown_url(item) for item in value] if isinstance(value, list) else value
 
 class ResearchResponse(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -37,6 +50,11 @@ class EventItem(BaseModel):
     url: HttpUrl
     quotation: str
     subject_anchor: str
+
+    @field_validator('url', mode='before')
+    @classmethod
+    def normalize_url(cls, value):
+        return _unwrap_markdown_url(value)
 
 class EventResponse(BaseModel):
     model_config = ConfigDict(extra='forbid')

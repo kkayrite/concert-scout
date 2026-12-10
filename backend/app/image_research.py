@@ -66,12 +66,16 @@ async def analyze_source_image(document_id: int, image_url: str, workdir: Path,
         try:
             result=await provider.analyze_image(path)
         except (ProviderUnavailable, AllProvidersUnavailable):
-            if root and not getattr(provider, 'last_attempt_started', False):
-                with SessionLocal.begin() as db:
+            from .research_runner import _record_failed_calls
+            with SessionLocal.begin() as db:
+                _record_failed_calls(db, job_id, provider)
+                if root and not getattr(provider, 'last_attempt_started', False):
                     research_budget.release(db, root, 'image_call')
             raise
         method='OpenCode CLI' if provider.last_provider=='opencode' else 'Codex CLI'
     with SessionLocal.begin() as db:
+        from .research_runner import _record_failed_calls
+        _record_failed_calls(db, job_id, provider)
         call = provenance.create_call(
             db, job_id=job_id, kind='image', provider=provider.last_provider or 'unknown',
             model=provider.last_model or 'unknown',

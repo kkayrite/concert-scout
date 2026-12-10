@@ -309,6 +309,26 @@ class ProviderCall(Base):
     status: Mapped[str] = mapped_column(String(30), default='success')
     error_reason: Mapped[str | None] = mapped_column(String(60))
     retry_after_seconds: Mapped[float | None] = mapped_column(Float)
+    # Провайдер, который ответил успешно после данного отклонённого/неудачного
+    # вызова в том же маршруте (связь отклонённого ответа с последующим
+    # fallback). None — если в этом вызове маршрута успешного продолжения не
+    # было или оно ещё не произошло на момент записи.
+    followup_provider: Mapped[str | None] = mapped_column(String(60))
+
+
+class ResearchOperationKey(Base):
+    """Идентемпотентность операций API (дефект E8-01/P1-05): ключ операции
+    связан ровно с одним заданием; одно задание может иметь несколько ключей
+    (повторы клиента, конкурентные запросы). Каждый принятый ключ фиксируется
+    в транзакции до успешного HTTP-ответа и переживает завершение задания и
+    перезапуск приложения. Уникальность ключа обеспечивается ограничением БД.
+    """
+    __tablename__ = 'research_operation_keys'
+    __table_args__ = (UniqueConstraint('operation_key', name='uq_research_operation_key'),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    operation_key: Mapped[str] = mapped_column(String(200), index=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey('research_jobs.id'))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class ResultProvenance(Base):
