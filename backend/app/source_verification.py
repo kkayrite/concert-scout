@@ -97,6 +97,9 @@ def _affiliation_near(text: str, value: str) -> str | None:
         return None
     # Контекст только ПЕРЕД значением (60 символов): маркеры соседних
     # телефонов/подразделений после значения не должны искажать подсказку.
+    wide_window = text[max(0, idx - 200):idx].lower()
+    if 'централизованная библиотечная система' in wide_window:
+        return 'головная организация'
     window = text[max(0, idx - 60):idx].lower()
     head = any(m in window for m in HEAD_MARKERS)
     branch = any(m in window for m in BRANCH_MARKERS)
@@ -123,7 +126,8 @@ def extract_contacts(session, institution, doc, candidate, section_text=None):
     """
     text = section_text if section_text is not None else (doc.text or '')
     title = (doc.title or '').lower()
-    page_branch = section_text is not None or any(m in title for m in BRANCH_MARKERS)
+    page_branch = (section_text is not None or any(m in title for m in BRANCH_MARKERS)
+                   or 'централизованная библиотечная система' in text.lower())
     created = 0
     for kind, values in (('email', list(dict.fromkeys(EMAIL_RE.findall(text)))[:5]),
                          ('phone', list(dict.fromkeys(PHONE_RE.findall(text)))[:5])):
@@ -140,10 +144,8 @@ def extract_contacts(session, institution, doc, candidate, section_text=None):
                 ContactCandidate.status == 'не подтверждён'))
             if dup:
                 continue
-            # Подтверждённым Contact считается только контакт без
-            # принадлежностных маркеров на странице, не являющейся
-            # филиалом: контакт головной организации или страница-филиал
-            # остаются кандидатами ручной проверки.
+            # Текст всей страницы может включать общие шапку и подвал.
+            # Извлечение само по себе не доказывает принадлежность контакта.
             if hint is not None or page_branch:
                 session.add(ContactCandidate(
                     institution_id=institution.id, candidate_id=candidate.id,
@@ -155,29 +157,27 @@ def extract_contacts(session, institution, doc, candidate, section_text=None):
                                    phone=value if kind == 'phone' else None,
                                    email=value if kind == 'email' else None,
                                    source_url=doc.url,
-                                   affiliation=hint or 'не установлено'))
+                                   affiliation='не установлено'))
             created += 1
     session.flush()
     if created:
-        head_hinted = session.scalar(select(ContactCandidate).where(
-            ContactCandidate.institution_id == institution.id,
-            ContactCandidate.status == 'не подтверждён',
-            ContactCandidate.affiliation_hint == 'головная организация'))
-        if page_branch or head_hinted:
-            if not session.scalar(select(ManualReviewTask).where(
-                    ManualReviewTask.document_id == doc.id,
-                    ManualReviewTask.candidate_id == candidate.id,
-                    ManualReviewTask.claim_subject == 'контакты',
-                    ManualReviewTask.status.in_(['ожидает', 'отложено']))):
-                session.add(ManualReviewTask(
-                    document_id=doc.id, candidate_id=candidate.id,
-                    reason='Контакты извлечены из источника; принадлежность филиалу или головной организации не установлена',
-                    question='Проверьте раздельно: контакт относится к филиалу или к головной организации?',
-                    potential_value='Актуальные контакты учреждения',
-                    claim_subject='контакты',
-                    questions=[{'subject': 'контакты',
-                                'text': 'Проверьте раздельно: контакт относится к филиалу или к головной организации?',
-                                'resolved': False, 'resolved_at': None}]))
+        # Любой автоматически извлечённый контакт на странице ЦБС/филиала —
+        # кандидат ручной проверки: общие шапка и подвал содержат контакты
+        # головной организации, и автоматическая принадлежность недостоверна.
+        if not session.scalar(select(ManualReviewTask).where(
+                ManualReviewTask.document_id == doc.id,
+                ManualReviewTask.candidate_id == candidate.id,
+                ManualReviewTask.claim_subject == 'контакты',
+                ManualReviewTask.status.in_(['ожидает', 'отложено']))):
+            session.add(ManualReviewTask(
+                document_id=doc.id, candidate_id=candidate.id,
+                reason='Контакты извлечены из источника; принадлежность филиалу или головной организации не установлена',
+                question='Проверьте раздельно: контакт относится к филиалу или к головной организации?',
+                potential_value='Актуальные контакты учреждения',
+                claim_subject='контакты',
+                questions=[{'subject': 'контакты',
+                            'text': 'Проверьте раздельно: контакт относится к филиалу или к головной организации?',
+                            'resolved': False, 'resolved_at': None}]))
     return created
 
 def public_url(url):
