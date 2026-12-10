@@ -67,13 +67,18 @@ def create_call(session, *, job_id: int | None, kind: str, provider: str,
 
 
 def call_view(call: ProviderCall | None):
-    """Detached, immutable view safe to pass outside a SQLAlchemy session."""
+    """Detached, immutable view safe to pass outside a SQLAlchemy session.
+
+    Содержит все поля, которые downstream-проверки читают из записи вызова
+    (включая провенанс утверждений и доказательств): усечённый вид ломал
+    этап Claims & Evidence при реальном вызове провайдера."""
     if call is None:
         return None
     return SimpleNamespace(
-        id=call.id, provider=call.provider, model=call.model,
+        id=call.id, job_id=call.job_id, provider=call.provider, model=call.model,
         prompt_version=call.prompt_version, schema_version=call.schema_version,
-        validation_result=call.validation_result)
+        validation_result=call.validation_result, validated=call.validated,
+        finished_at=call.finished_at)
 
 
 def record_result(session, call: ProviderCall | None, entity_type: str,
