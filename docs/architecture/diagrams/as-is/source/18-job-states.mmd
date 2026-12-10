@@ -1,0 +1,44 @@
+%% AS-IS: Состояния исследовательского задания (job_states.py)
+%% Основание: research_runner.py (_park, _retry_or_fail, recover_interrupted,
+%% cancel/pause/resume); тесты test_recovery, test_quota_budget, test_queue.
+%% Ключевые правила (в описании): ожидание квоты НЕ расходует бюджет
+%% технических повторов и НЕ ведёт к FAILED; счётчики quota_waits,
+%% attempt_count, technical_retries независимы; состояние переживает
+%% перезапуск (recover_interrupted: RUNNING → QUEUED); FAILED — только
+%% исчерпанный бюджет или неисправимый дефект.
+stateDiagram-v2
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef risk fill:#fee2e2,stroke:#b91c1c,stroke-width:3.5px,color:#7f1d1d
+
+    [*] --> QUEUED: создание
+    QUEUED --> RUNNING: захват
+    RUNNING --> COMPLETED: этапы завершены
+    RUNNING --> PARTIALLY_COMPLETED: failures / остаток
+    RUNNING --> WAITING_QUOTA: квота (_park)
+    RUNNING --> WAITING_PROVIDER: недоступен (_park)
+    RUNNING --> RETRY_SCHEDULED: тех. ошибка
+    RUNNING --> FAILED: бюджет исчерпан
+    RUNNING --> CANCELLED: отмена
+    WAITING_QUOTA --> QUEUED: готовность (авто)
+    WAITING_PROVIDER --> QUEUED: готовность (авто)
+    WAITING_QUOTA --> CANCELLED: отмена
+    WAITING_PROVIDER --> CANCELLED: отмена
+    RETRY_SCHEDULED --> RUNNING: повтор
+    QUEUED --> PAUSED: пауза
+    WAITING_QUOTA --> PAUSED: пауза
+    PAUSED --> QUEUED: возобновление
+    COMPLETED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+
+    class QUEUED verified
+    class RUNNING verified
+    class COMPLETED verified
+    class PARTIALLY_COMPLETED verified
+    class WAITING_QUOTA verified
+    class WAITING_PROVIDER verified
+    class RETRY_SCHEDULED verified
+    class PAUSED existing
+    class CANCELLED existing
+    class FAILED risk

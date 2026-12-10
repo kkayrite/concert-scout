@@ -1,0 +1,42 @@
+%% AS-IS: Единая очередь, контрольные точки и восстановление после сбоев
+%% Основание: research_runner.py (execute_job, _park, _retry_or_fail, recover_interrupted,
+%% _create_continuation, _drain_*), backlog.py, job_states.py; тесты test_queue,
+%% test_recovery, test_quota_budget
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef future fill:#f3e8ff,stroke:#7e22ce,stroke-width:2px,stroke-dasharray:2 4,color:#581c87
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+    classDef risk fill:#fee2e2,stroke:#b91c1c,stroke-width:3.5px,color:#7f1d1d
+
+    subgraph QUEUE["Единая очередь (SQLite, research_jobs — все типы заданий)"]
+        J["ResearchJob: QUEUED / RUNNING / WAITING_PROVIDER /<br/>WAITING_QUOTA / RETRY_SCHEDULED / PAUSED /<br/>PARTIALLY_COMPLETED / COMPLETED / FAILED / CANCELLED"]:::verified
+        SCHED["Планировщик: scheduler_loop (SCHEDULER_INTERVAL),<br/>dispatch_due: guard _active, MAX_PARALLEL_JOBS,<br/>next_attempt_at ≤ now"]:::verified
+        CONT["Континуанты: _create_continuation —<br/>один backlog-континуант на корень;<br/>_drain_candidates / _drain_events выборками ≤ batch−used"]:::verified
+    end
+    subgraph OVERFLOW["Переполнение (ResearchBacklog)"]
+        B["Дедупликация (root_job_id, kind, dedupe_key):<br/>candidate:{id} / event:{url}:{anchor};<br/>payload-снимок; status pending/processed/failed"]:::verified
+    end
+    subgraph CP["Контрольные точки (research_jobs.result JSON)"]
+        C["discovery_done, deferred, discovery_call_id,<br/>identified, events_done, events_call_id —<br/>завершённые этапы НЕ повторяются;<br/>сохранённое НЕ обрабатывается заново"]:::verified
+    end
+    subgraph BUDGET["Бюджеты и счётчики (независимые)"]
+        N["Независимые счётчики: attempt_count,<br/>technical_retries, quota_waits,<br/>provider_switches"]:::verified
+    end
+    subgraph REC["Восстановление после сбоев"]
+        R1["Перезапуск приложения: recover_interrupted —<br/>RUNNING → QUEUED ('Возобновлено после перезапуска');<br/>WAITING_* переживают перезапуск как есть"]:::verified
+        R2["Остановка (stop.ps1): taskkill /T /F только своих PID;<br/>состояние очереди уже в SQLite — данные не теряются;<br/>незавершённый HTTP-вызов CLI теряется без следа (принято)"]:::existing
+        R3["Отмена/пауза: cancel → CANCELLED (в т.ч. активного task);<br/>pause → PAUSED; resume → QUEUED + dispatch"]:::verified
+    end
+    LIMITS["Блокер живых проверок:<br/>реальный обрыв задания посреди этапа<br/>(LIVE_ACCEPTANCE п.7)"]:::risk
+
+    J <--> SCHED
+    J --> CONT
+    J --> B
+    J --> C
+    J --> N
+    R1 --> J
+    R2 --> J
+    R3 --> J
+    LIMITS -.- R1

@@ -1,0 +1,47 @@
+%% AS-IS: C4 Level 2 — Container Diagram (машина владельца)
+%% Основание: start.ps1, main.py, database.py, isolation.py, frontend/vite.config.ts.
+%% Детали (таблицы БД, счётчики, файлы логов) — в описании и C4/DATA_MODEL.md.
+%% Классы и линии — по легенде альбома (см. 01-c4-context).
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+    classDef risk fill:#fee2e2,stroke:#b91c1c,stroke-width:3.5px,color:#7f1d1d
+
+    subgraph HOST["Машина владельца (Windows): один экземпляр"]
+        subgraph BE["Backend: uvicorn + FastAPI :8000"]
+            API["REST API (main.py)"]:::verified
+            RUNNER["Исполнитель очереди"]:::verified
+            ROUTER["Роутер провайдеров"]:::verified
+            ADAPT["CLI-адаптеры (приёмка)"]:::pending
+            VAL["Валидация источников"]:::verified
+            CTX["Context Builder"]:::pending
+        end
+        subgraph FE["Frontend: Vite :5173"]
+            UI["React SPA"]:::verified
+            PROXY["proxy /api"]:::verified
+        end
+    end
+    DB[("SQLite: 27 таблиц")]:::existing
+    CHILD["Дочерние процессы CLI (WMI)"]:::pending
+    SCR["start.ps1 / stop.ps1 / BAT"]:::verified
+    NET["Codex / OpenCode / веб-источники"]:::external
+    LIMITS["Блокер живых проверок: лимиты"]:::risk
+
+    UI --> PROXY
+    PROXY --> API
+    API --> DB
+    API --> RUNNER
+    RUNNER --> DB
+    RUNNER --> ROUTER
+    ROUTER --> DB
+    ROUTER --> ADAPT
+    ADAPT --> CHILD
+    CHILD --> NET
+    RUNNER --> NET
+    VAL --> DB
+    CTX --> DB
+    SCR --> BE
+    SCR --> FE
+    LIMITS -.- ADAPT

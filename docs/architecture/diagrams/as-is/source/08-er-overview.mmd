@@ -1,0 +1,64 @@
+%% AS-IS: ОБЩАЯ ER-карта всех 27 сущностей (только связи, без полей).
+%% Интерактивный вариант: для печати карта декомпозирована на региональные
+%% схемы 08a/08b/08c (кегль при печати); поля и ограничения — DATA_MODEL.md
+%% и детальные диаграммы 09-15.
+erDiagram
+    institutions ||--o{ contacts : ""
+    institutions ||--o{ sources : ""
+    institutions ||--o{ instruments : ""
+    institutions ||--o{ institution_duplicates : ""
+    institutions ||--o{ claims : ""
+    institutions ||--o{ candidate_institutions : ""
+    institutions ||--o{ research_backlog : ""
+    institution_candidates ||--o{ candidate_documents : ""
+    institution_candidates ||--o{ candidate_institutions : ""
+    institution_candidates ||--o{ candidate_job_links : ""
+    institution_candidates ||--o{ research_backlog : ""
+    institution_candidates ||--o{ source_attempts : ""
+    institution_candidates ||--o{ manual_review_tasks : ""
+    source_documents ||--|| source_assessments : ""
+    source_documents ||--o{ evidence : ""
+    source_documents ||--o{ candidate_documents : ""
+    source_documents ||--o{ document_search_links : ""
+    source_documents ||--o{ source_attempts : ""
+    source_documents ||--o{ manual_review_tasks : ""
+    raw_search_results ||--o{ document_search_links : ""
+    search_runs ||--o{ raw_search_results : ""
+    claims ||--o{ claim_evidence : ""
+    claims ||--o{ manual_review_actions : ""
+    evidence ||--o{ claim_evidence : ""
+    research_jobs ||--o{ research_backlog : ""
+    research_jobs ||--o{ candidate_job_links : ""
+    research_jobs ||--o{ provider_calls : ""
+    research_jobs ||--o{ result_provenance : ""
+    provider_calls ||--o{ result_provenance : ""
+    manual_review_tasks ||--o{ manual_review_actions : ""
+    manual_review_tasks ||--o{ review_attachments : ""
+
+    institutions
+    contacts
+    sources
+    instruments
+    institution_duplicates
+    claims
+    candidate_institutions
+    research_backlog
+    institution_candidates
+    candidate_documents
+    candidate_job_links
+    source_attempts
+    manual_review_tasks
+    source_assessments
+    evidence
+    document_search_links
+    source_documents
+    raw_search_results
+    search_runs
+    claim_evidence
+    manual_review_actions
+    review_attachments
+    research_jobs
+    provider_calls
+    result_provenance
+    provider_states
+    app_settings

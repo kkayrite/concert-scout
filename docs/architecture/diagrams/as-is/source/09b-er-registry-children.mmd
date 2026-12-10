@@ -1,0 +1,47 @@
+%% AS-IS: ER-детализация контура «Реестр учреждений» (2/2): контакты,
+%% источники, инструменты. Связи 1:M с institutions через FK institution_id;
+%% каскад all, delete-orphan. Поля и типы — по фактическому models.py;
+%% длины/индексы/дефолты — DATA_MODEL.md §1.
+erDiagram
+    institutions ||--o{ contacts : "1:M"
+    institutions ||--o{ sources : "1:M"
+    institutions ||--o{ instruments : "1:M"
+
+    institutions {
+        int id PK
+    }
+    contacts {
+        int id PK
+        int institution_id FK
+        string full_name
+        string role
+        string phone
+        string email
+        string source_url
+        datetime checked_at
+        bool is_primary
+    }
+    sources {
+        int id PK
+        int institution_id FK
+        string url
+        string source_type
+        string title
+        datetime published_at
+        datetime fetched_at
+        text extracted_text
+        string availability
+    }
+    instruments {
+        int id PK
+        int institution_id FK
+        string kind
+        string maker
+        string model
+        string condition
+        string owned_by_institution
+        string available_for_performance
+        float confidence
+        string evidence_url
+        datetime confirmed_at
+    }

@@ -1,0 +1,47 @@
+%% AS-IS: Границы доверия, безопасность и изоляция компонентов
+%% Основание: SECURITY.md, isolation.py, provider_router.py, source_verification.py,
+%% main.py (вложения); честная оценка: промпт/cwd — НЕ граница безопасности.
+%% Зоны (в описании): НЕДОВЕРЕННАЯ — веб-страницы, ответы моделей, вывод CLI,
+%% вложения пользователя (серые узлы); ДОВЕРЕННАЯ — код/конфигурация владельца,
+%% SQLite, uploads/ (зелёные узлы с префиксом «Доверенная зона»); между ними —
+%% механизмы на границах B1–B6. Детали механизмов (схемы Pydantic, белый
+%% список расширений, SENSITIVE_READS) — в описании и SECURITY.md. Риски:
+%% DNS-rebinding-окно public_url → запрос; API без аутентификации (локальный
+%% режим, сознательно); песочницы CLI зависят от версии (живая проверка
+%% отложена); пробелы SSRF/injection-фикстур (REVIEW_CHECKLIST пп.9, 11, 22).
+flowchart TB
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+    classDef risk fill:#fee2e2,stroke:#b91c1c,stroke-width:3.5px,color:#7f1d1d
+
+    WEB["Веб-страницы, robots.txt"]:::external
+    MODEL["Ответы моделей (JSON)"]:::external
+    CLIOUT["Вывод CLI"]:::external
+    USERFILES["Вложения пользователя"]:::external
+
+    B1["B1 Модель→БД: JSON-схема"]:::verified
+    B2["B2 Веб→реестр: точное совпадение"]:::verified
+    B3["B3 Веб→утверждения: цитата"]:::verified
+    B4["B4 URL→сеть: public_url"]:::verified
+    B5["B5 Вложения: белый список, 10 МБ"]:::verified
+    B6["B6 CLI: изоляция, песочницы"]:::pending
+
+    APP["Доверенная зона: код, .env"]:::verified
+    DB[("Доверенная зона: SQLite")]:::verified
+    UPLOADS["Доверенная зона: uploads/"]:::verified
+    S1["Секреты: токены CLI не хранятся"]:::verified
+    RISK["Риски: DNS-rebinding; API без аутентификации;<br/>песочницы CLI зависят от версии; пробелы<br/>SSRF/injection-фикстур (REVIEW пп.9, 11, 22)"]:::risk
+
+    WEB --> B4
+    MODEL --> B1
+    CLIOUT --> B1
+    USERFILES --> B5
+    B1 --> DB
+    B2 --> DB
+    B3 --> DB
+    B5 --> UPLOADS
+    B6 -.- CLIOUT
+    RISK -.- B4
+    RISK -.- APP
+    S1 -.- APP

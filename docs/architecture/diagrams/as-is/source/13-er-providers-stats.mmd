@@ -1,0 +1,54 @@
+%% AS-IS: ER-детализация контура «Провайдеры и статистика».
+%% Поля и типы — по фактическому research_models.py; пояснения — DATA_MODEL.md §4.
+%% Ограничения: provider_states UNIQUE (provider, model); строка model='*' —
+%% групповая (общие лимиты провайдера); result_provenance UNIQUE
+%% (call_id, entity_type, entity_id); provider_calls.status success/error —
+%% честная статистика включает неудачные попытки.
+erDiagram
+    provider_calls ||--o{ result_provenance : ""
+
+    provider_states {
+        int id PK
+        string provider
+        string model
+        bool available
+        datetime last_success_at
+        text last_error
+        text unavailable_reason
+        datetime next_allowed_at
+        int consecutive_errors
+        int cooldown_seconds
+        datetime updated_at
+    }
+    provider_calls {
+        int id PK
+        int job_id FK
+        string kind
+        string provider
+        string model
+        datetime started_at
+        datetime finished_at
+        string prompt_version
+        string schema_version
+        text raw_response
+        bool validated
+        string validation_result
+        text validation_error
+        string status
+        string error_reason
+        float retry_after_seconds
+    }
+    result_provenance {
+        int id PK
+        int call_id FK
+        int job_id FK
+        string entity_type
+        int entity_id
+        string provider
+        string model
+        datetime executed_at
+        string prompt_version
+        string schema_version
+        bool validated
+        string validation_result
+    }

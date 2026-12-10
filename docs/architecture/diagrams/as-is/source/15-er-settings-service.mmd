@@ -1,0 +1,24 @@
+%% AS-IS: ER-детализация контура «Настройки и служебные сущности».
+%% app_settings: переопределения рантайма (переживают перезапуск), дефолты — config.py;
+%% search_runs — легаси-журнал поисковых сессий (в текущем конвейере не пишется).
+erDiagram
+    app_settings
+    search_runs
+
+    app_settings {
+        string key PK "String(80)"
+        json value "provider_mode, batch_size, model_order, cooldown..."
+        datetime updated_at "default utcnow"
+    }
+    search_runs {
+        int id PK
+        json parameters
+        datetime started_at "default utcnow"
+        datetime finished_at "nullable"
+        string status "running / completed"
+        int found_count "default 0"
+        int updated_count "default 0"
+        int processed_sources "default 0"
+        int errors "default 0"
+        text log "default ''"
+    }

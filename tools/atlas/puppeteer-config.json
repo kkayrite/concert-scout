@@ -1,0 +1,8 @@
+{
+  "args": [
+    "--no-sandbox",
+    "--disable-gpu",
+    "--disable-dev-shm-usage",
+    "--allow-file-access-from-files"
+  ]
+}

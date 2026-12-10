@@ -1,0 +1,36 @@
+%% AS-IS: Sequence Diagram выполнения исследовательского задания (полный цикл)
+%% Основание: main.py, research_runner.py, research_service.py, source_verification.py,
+%% claims_service.py, provenance.py. Живой прогон — приёмка отложена (лимиты).
+%% Детали (партия/backlog, ворота цитат, провенанс ProviderCall) — в описании
+%% и RESEARCH_PIPELINE.md.
+sequenceDiagram
+    participant U as Пользователь (UI/API)
+    participant M as main.py (FastAPI)
+    participant R as Исполнитель (задание)
+    participant P as ResearchProvider (роутер)
+    participant DB as SQLite
+    participant V as Валидация (verification/claims)
+
+    U->>M: POST /api/search
+    M->>DB: ResearchJob(QUEUED)
+    R->>R: захват: QUEUED → RUNNING
+    R->>R: build_research_context (≤4000)
+    R->>P: research(prompt + контекст)
+    P-->>R: ResearchResponse (валидированная схема)
+    R->>DB: ProviderCall + import_research
+    loop каждое immediate-учреждение
+        R->>V: _process_candidate: load_document
+        V-->>R: текст страницы (robots/SSRF/2 МБ)
+        R->>V: save_document + identify_candidate
+        alt точное совпадение
+            V->>DB: Institution + Source
+        else неоднозначность
+            V->>DB: ManualReviewTask
+        end
+    end
+    opt identified-учреждения и слоты партии
+        R->>P: research_events
+        P-->>R: EventResponse (overflow → backlog)
+        R->>V: add_concert_evidence
+        V->>DB: Claim + Evidence (цитата в источнике)
+    end

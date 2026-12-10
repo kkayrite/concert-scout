@@ -1,0 +1,31 @@
+%% AS-IS: детализация контура данных, памяти и конфигурации (C4 Level 3).
+%% Основание: models.py, research_models.py, database.py, timeutil.py,
+%% schema_migration.py, migrate_research.py, config.py, settings_service.py,
+%% research_context.py, provenance.py.
+%% Классы и линии — по легенде альбома (см. 01-c4-context).
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+
+    MOD["models.py: реестр<br/>(Institution, Contact, Source,<br/>Instrument, SearchRun)"]:::existing
+    RM["research_models.py:<br/>22 таблицы исследования"]:::existing
+    DBE["database.py: engine,<br/>SessionLocal, Base"]:::existing
+    TM["timeutil.py: timezone-aware UTC<br/>(utcnow, as_utc, to_iso_utc)"]:::verified
+    MIG["schema_migration.py: аддитивные колонки<br/>migrate_research.py: легаси + backup"]:::verified
+    CFG["config.py: .env из корня,<br/>приоритет окружения, валидация"]:::verified
+    SET["settings_service.py:<br/>app_settings, валидация _coerce"]:::verified
+    RC["research_context.py:<br/>локалити-ограниченный контекст ≤4000"]:::pending
+    PV["provenance.py: ProviderCall,<br/>ResultProvenance"]:::verified
+    DB[("SQLite concert_scout.db")]:::existing
+
+    MOD --> DB
+    RM --> DB
+    DBE --> DB
+    MIG --> DB
+    TM --> RM
+    TM --> MOD
+    CFG --> SET
+    SET --> RM
+    RC --> RM
+    PV --> RM

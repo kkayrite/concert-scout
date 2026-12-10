@@ -1,0 +1,47 @@
+%% AS-IS: ER-детализация контура «Ручная верификация и вложения».
+%% Поля — по фактическому research_models.py.
+%% Ограничения: manual_review_actions хранит полную историю решений
+%% (включая criterion='автоматическое закрытие'); review_attachments.stored_path —
+%% uploads/ вне git и веб-корня, filename — исходное имя только для отображения;
+%% автозакрытие трогает только открытые статусы ('ожидает'/'отложено').
+erDiagram
+    manual_review_tasks ||--o{ manual_review_actions : "история"
+    manual_review_tasks ||--o{ review_attachments : "вложения"
+    source_documents ||--o{ manual_review_tasks : "document_id"
+    institution_candidates ||--o{ manual_review_tasks : "candidate_id"
+    claims ||--o{ manual_review_actions : "claim_id nullable"
+
+    manual_review_tasks {
+        int id PK
+        int document_id FK
+        int candidate_id FK
+        text reason
+        text question
+        text potential_value
+        string priority "обычный / высокий"
+        string status "ожидает / отложено / выполнено / окончательно недоступен"
+        datetime created_at "default utcnow"
+        datetime updated_at "default utcnow"
+        text comment "nullable"
+    }
+    manual_review_actions {
+        int id PK
+        int task_id FK
+        datetime created_at "default utcnow"
+        string status "String(50)"
+        string decision "подтверждено / опровергнуто / не установлено"
+        string criterion "в т.ч. 'автоматическое закрытие'"
+        text comment "nullable"
+        int claim_id FK "созданный claim ручной проверки"
+    }
+    review_attachments {
+        int id PK
+        int task_id FK
+        string filename "String(250): исходное имя (отображение)"
+        string stored_path "String(500): uploads/, генерируемое имя"
+        string content_type "String(120), nullable"
+        int size_bytes "default 0 (лимит 10 МБ)"
+        text comment "nullable"
+        string uploaded_by "default 'пользователь'"
+        datetime created_at "default utcnow"
+    }

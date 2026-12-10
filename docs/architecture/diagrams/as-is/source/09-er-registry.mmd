@@ -1,0 +1,37 @@
+%% AS-IS: ER-детализация контура «Реестр учреждений» (1/2): сущность и дубликаты.
+%% Часть контура (2/2 — 09b: контакты, источники, инструменты) — декомпозиция
+%% по требованию читаемости (кегль 9 pt). Поля и типы — по фактическому
+%% models.py; длины String, индексы и дефолты — DATA_MODEL.md §1.
+erDiagram
+    institutions ||--o{ institution_duplicates : "canonical_id"
+    institutions ||--o{ institution_duplicates : "duplicate_id"
+
+    institutions {
+        int id PK
+        string name
+        string legal_name
+        string category
+        int category_priority
+        string locality
+        string address
+        float latitude
+        float longitude
+        string website
+        text description
+        float distance_km
+        datetime discovered_at
+        datetime checked_at
+        string freshness_status
+        string research_status
+        string crm_status
+        int score
+        int completeness
+        text user_notes
+    }
+    institution_duplicates {
+        int id PK
+        int duplicate_id FK "скрыт, обратимо"
+        int canonical_id FK
+        text reason
+        datetime created_at
+    }

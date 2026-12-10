@@ -1,0 +1,30 @@
+%% AS-IS: Ручная проверка источников (верификация, вложения, автозакрытие)
+%% Основание: source_issues.py (record_failure, auto_close_tasks), main.py
+%% (/api/manual-review, вложения), research_models (ManualReviewTask/Action,
+%% ReviewAttachment); тесты test_source_issues, test_manual_review,
+%% test_manual_attachments, test_auto_close
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef future fill:#f3e8ff,stroke:#7e22ce,stroke-width:2px,stroke-dasharray:2 4,color:#581c87
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+    classDef risk fill:#fee2e2,stroke:#b91c1c,stroke-width:3.5px,color:#7f1d1d
+
+    FAIL["Отказ источника: robots.txt / CAPTCHA /<br/>авторизация / HTTP-ошибка / таймаут<br/>(source_issues.record_failure)"]:::verified
+    ASSESS["SourceAssessment (availability/loading/last_error,<br/>attempt_count) + SourceAttempt (журнал попыток)"]:::verified
+    TASK["ManualReviewTask('ожидает',<br/>reason, question, potential_value, priority;<br/>дедупликация по document+candidate)"]:::verified
+    REVIEWER["Ревьюер вручную открывает источник<br/>(внешние сайты)"]:::external
+    DECIDE["PATCH /api/manual-review/{id}:<br/>decision (подтверждено/опровергнуто/не установлено),<br/>criterion, evidence (текст основания — обязателен), status"]:::verified
+    ACTION["ManualReviewAction (история решений,<br/>claim_id созданного утверждения)"]:::verified
+    CLAIMS["Claim(manually_confirmed=true) +<br/>Evidence(kind='ручная проверка') →<br/>score_claims пересчитывает рейтинг"]:::verified
+    ATT["Вложения: POST /api/manual-review/{id}/attachments —<br/>белый список расширений, ≤10 МБ (413),<br/>генерируемое имя в uploads/ (вне git и веб-корня);<br/>выдача: GET /api/manual-review/attachments/{id}"]:::verified
+    AUTO["Автозакрытие (auto_close_tasks):<br/>источник стал доступен (save_document) ИЛИ<br/>учреждение подтверждено точным совпадением (identify_candidate)<br/>→ только открытые задачи ('ожидает'/'отложено') → 'выполнено';<br/>история: ManualReviewAction('автоматическое закрытие');<br/>РУЧНЫЕ решения НЕ переписываются"]:::verified
+    BACK["GET /api/manual-review — список задач<br/>+ вложения + provenance карточек"]:::verified
+
+    FAIL --> ASSESS --> TASK --> REVIEWER --> DECIDE --> ACTION --> CLAIMS
+    TASK --> ATT
+    DECIDE --> BACK
+    ASSESS -.->|"позднейшая успешная загрузка<br/>того же canonical_url"| AUTO
+    TASK -.->|"подтверждение учреждения<br/>другим источником"| AUTO
+    AUTO --> BACK

@@ -1,0 +1,35 @@
+%% AS-IS: детализация контура очереди и выполнения (C4 Level 3).
+%% Основание: research_runner.py, backlog.py, job_states.py, research_service.py.
+%% Классы и линии — по легенде альбома (см. 01-c4-context).
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef risk fill:#fee2e2,stroke:#b91c1c,stroke-width:3.5px,color:#7f1d1d
+
+    EP["Эндпоинты API:<br/>/api/search, /api/research-jobs,<br/>pause / resume / cancel"]:::verified
+    JOB["ResearchJob + счётчики:<br/>attempt_count, technical_retries,<br/>quota_waits, provider_switches"]:::verified
+    STATES["job_states: машина состояний<br/>+ нормализация легаси"]:::verified
+    SCHED["Планировщик: dispatch_due,<br/>guard _active, лимит параллельности"]:::verified
+    EXEC["execute_job: захват → RUNNING,<br/>этапы, терминалы"]:::verified
+    DISC["_discover: контекст → вызов провайдера<br/>→ import_research (партия + backlog)"]:::pending
+    CAND["_process_candidate / _research_events /<br/>_process_event: загрузка, идентификация,<br/>цитаты, континуанты"]:::pending
+    PARK["_park: WAITING_QUOTA / WAITING_PROVIDER<br/>(без FAILED из-за ожидания)"]:::verified
+    RETRY["_retry_or_fail: бюджет technical_retries;<br/>PERMANENT_ERRORS → немедленный FAILED"]:::verified
+    RECOVER["recover_interrupted:<br/>RUNNING → QUEUED при старте"]:::verified
+    BACKLOG["ResearchBacklog:<br/>дедупликация (root, kind, dedupe_key)"]:::verified
+    CP["Контрольные точки job.result:<br/>discovery_done, identified, events_done"]:::verified
+    LIMITS["Живая приёмка конвейера<br/>отложена (лимиты провайдеров)"]:::risk
+
+    EP --> JOB
+    JOB --> STATES
+    SCHED --> EXEC
+    EXEC --> DISC
+    DISC --> CAND
+    EXEC --> PARK
+    EXEC --> RETRY
+    DISC --> BACKLOG
+    BACKLOG --> CAND
+    EXEC --> CP
+    RECOVER --> JOB
+    LIMITS -.- DISC

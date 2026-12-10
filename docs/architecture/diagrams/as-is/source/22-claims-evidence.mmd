@@ -1,0 +1,31 @@
+%% AS-IS: Формирование и верификация Claims & Evidence
+%% Основание: claims_service.py (add_concert_evidence, score_claims, WEIGHTS),
+%% source_verification.py, image_research.py; тесты test_claims, test_identity.
+%% Ворота цитатной валидации (4 условия — DATA_MODEL.md §3): 1) quotation ∈ текст
+%% документа; 2) subject_anchor ≥6 симв., ∈ цитата И ∈ название учреждения;
+%% 3) locality ∈ цитата; 4) «концерт» ∈ цитата И ∈ формы состоявшегося
+%% мероприятия. Строгость ворот — предмет независимого ревью (REVIEW_CHECKLIST п.19).
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+
+    MODEL["Модель предлагает события<br/>(недоверенное предложение)"]:::pending
+    LOAD["load_document:<br/>SSRF, robots, CAPTCHA, 2 МБ"]:::verified
+    SAVE["save_document:<br/>checksum → SourceDocument"]:::verified
+    GATES{"Ворота цитатной валидации<br/>(4 условия — DATA_MODEL.md §3)"}:::verified
+    CLAIM["Claim(concert_history,<br/>подтверждено, провенанс)"]:::verified
+    EV["Evidence + ClaimEvidence<br/>(точная цитата из источника)"]:::verified
+    REJECT["ValueError: запись НЕ<br/>создаётся; ошибка в failures"]:::existing
+    MANUAL["Ручная верификация:<br/>решение → Claim(manually_confirmed)"]:::verified
+    CONTRA["Конфликт с ручным решением →<br/>Claim('противоречивые сведения')"]:::verified
+    SCORE["score_claims (WEIGHTS) →<br/>score / completeness"]:::verified
+    IMG["Анализ изображения:<br/>визуальное предположение,<br/>confidence=0 + ручная проверка"]:::pending
+
+    MODEL --> LOAD --> SAVE --> GATES
+    GATES -->|"все условия пройдены"| CLAIM --> EV --> SCORE
+    GATES -->|"любой ворон не пройден"| REJECT
+    MANUAL --> SCORE
+    MODEL -.->|"конфликт"| CONTRA --> SCORE
+    IMG -.->|"дополнительный путь<br/>(требует живой приёмки)"| MANUAL

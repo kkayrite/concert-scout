@@ -1,0 +1,165 @@
+# RESEARCH_PIPELINE — исследовательский конвейер
+
+Описание фактического конвейера (`research_runner.py` и связанные модули,
+коммит `473c563`). Все утверждения проверяемы по коду и тестам.
+
+## 1. Обзор стадий
+
+```mermaid
+flowchart TD
+    A["POST /api/search или /api/research-jobs<br/>(main.py): ResearchJob(QUEUED, kind=discovery)"] --> B["dispatch_due: планировщик/триггер<br/>guard _active, лимит MAX_PARALLEL_JOBS,<br/>next_attempt_at <= now"]
+    B --> C["execute_job: захват (status ∈ DISPATCHABLE → RUNNING,<br/>attempt_count += 1)"]
+    C --> D{"kind=discovery и<br/>не discovery_done?"}
+    D -- да --> E["_discover: Research Context Builder →<br/>промпт → provider.research (роутер: fallback по эндпоинтам)"]
+    D -- нет (продолжение/повтор) --> F["_drain_candidates: выборка из ResearchBacklog<br/>порциями ≤ batch − used"]
+    E --> G["import_research: ВСЕ результаты → InstitutionCandidate;<br/>партия ≤ MAX_RESEARCH_ITEMS → immediate,<br/>остаток → backlog (kind=candidate, дедупликация)"]
+    G --> H["_process_candidate (immediate): load_document (SSRF/robots/CAPTCHA),<br/>save_document, identify_candidate (точное совпадение)"]
+    H --> I["_research_events: по каждому identified-учреждению<br/>provider.research_events; immediate + overflow → backlog (kind=event)"]
+    I --> J["_process_event: загрузка публикации, точная цитата →<br/>add_concert_evidence (Claim + Evidence + ClaimEvidence)"]
+    J --> K{"needs_more?<br/>(pending backlog / unfinished events)"}
+    K -- да --> L["_create_continuation: один backlog-континуант<br/>на корень; PARTIALLY_COMPLETED"]
+    K -- нет --> M["COMPLETED (или PARTIALLY_COMPLETED при failures)"]
+    L --> N["Планировщик: континуант drain'ит остаток;<br/>итерация E–K до опустошения очереди"]
+```
+
+Каждая стадия фиксируется в `research_jobs.result` (контрольные точки):
+`discovery_done`, `deferred`, `identified`, `events_done`, `discovery_call_id`,
+`events_call_id`. Повторный запуск не повторяет завершённые этапы и не
+обрабатывает сохранённое заново (тест `test_quota_budget.py`, проверка
+`test_checkpoint_continuation_skips_discovery_and_no_duplicates`).
+
+## 2. Машина состояний задания
+
+```mermaid
+stateDiagram-v2
+    [*] --> QUEUED: создание задания (API)
+    QUEUED --> RUNNING: захват dispatch_due/execute_job
+    RUNNING --> COMPLETED: все этапы завершены, без failures
+    RUNNING --> PARTIALLY_COMPLETED: failures или остаток в очереди (континуант создан)
+    RUNNING --> WAITING_QUOTA: AllProvidersUnavailable(reason=quota) → _park
+    RUNNING --> WAITING_PROVIDER: AllProvidersUnavailable(reason=provider/validation) → _park
+    RUNNING --> RETRY_SCHEDULED: временная ошибка → _retry_or_fail (technical_retries ≤ max_attempts)
+    RUNNING --> FAILED: technical_retries > max_attempts ИЛИ PERMANENT_ERRORS
+    RUNNING --> CANCELLED: task.cancel() (ручная отмена)
+    WAITING_QUOTA --> QUEUED: next_attempt_at ≤ now, dispatch_due
+    WAITING_PROVIDER --> QUEUED: next_attempt_at ≤ now, dispatch_due
+    WAITING_QUOTA --> CANCELLED: ручная отмена
+    WAITING_PROVIDER --> CANCELLED: ручная отмена
+    RETRY_SCHEDULED --> RUNNING: next_attempt_at ≤ now
+    QUEUED --> PAUSED: ручная пауза
+    WAITING_QUOTA --> PAUSED: ручная пауза
+    PAUSED --> QUEUED: ручное возобновление (resume)
+    COMPLETED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+    note right of WAITING_QUOTA
+        Ожидание квоты НЕ расходует бюджет
+        технических повторов и не ведёт к FAILED
+        из-за длительности или числа циклов
+    end note
+```
+
+Легаси-состояния (русские значения прежних версий) нормализуются
+`job_states.normalize`; `recover_interrupted` при старте возвращает
+RUNNING → QUEUED («Возобновлено после перезапуска»), WAITING_* сохраняются.
+
+## 3. Sequence: исследование с fallback провайдера и парковкой квоты
+
+```mermaid
+sequenceDiagram
+    participant S as Планировщик (dispatch_due)
+    participant R as execute_job
+    participant Ctx as research_context
+    participant P as ResearchProvider (роутер)
+    participant PS as provider_state (SQLite)
+    participant CLI as Codex/OpenCode CLI
+    participant DB as research_jobs/backlog
+
+    S->>R: захват задания (RUNNING, attempt_count+=1)
+    R->>Ctx: build_research_context(job)
+    Ctx-->>R: ограниченный контекст (locality-связанный)
+    R->>P: research(prompt + контекст)
+    P->>PS: is_available(codex/default)?
+    alt Codex доступен
+        P->>CLI: codex exec --sandbox read-only --output-schema
+        CLI-->>P: QuotaExceeded (лимит)
+        P->>PS: record_failure('quota', cooldown)
+    end
+    P->>PS: is_available(opencode/*)?
+    alt OpenCode доступен
+        P->>CLI: opencode run (агент explore)
+        CLI-->>P: JSON по схеме
+        P->>PS: record_success
+        P-->>R: ResearchResponse
+    else все эндпоинты недоступны
+        P-->>R: AllProvidersUnavailable(reason, retry_after)
+        R->>PS: (неудачные попытки → ProviderCall status='error')
+        R->>DB: _park → WAITING_QUOTA/WAITING_PROVIDER,<br/>quota_waits+=1 или ожидание,<br/>next_attempt_at = now + backoff/Retry-After
+        Note over R,DB: задание переживёт перезапуск;<br/>планировщик возобновит в разрешённый момент
+    end
+    R->>DB: import_research: кандидаты (все), immediate + backlog
+    R->>DB: _process_candidate: load_document → identify_candidate
+    opt обнаружен остаток
+        R->>DB: _create_continuation → PARTIALLY_COMPLETED
+    end
+```
+
+## 4. Бюджеты, счётчики и backoff
+
+| Механизм | Поведение | Код |
+|---|---|---|
+| Фактические попытки | `attempt_count += 1` при каждом захвате (RUNNING) | `execute_job` |
+| Технические повторы | `technical_retries += 1` → RETRY_SCHEDULED; `> max_attempts` → FAILED | `_retry_or_fail` |
+| Ожидание квоты | `quota_waits += 1` → WAITING_QUOTA; backoff `retry_base·2^min(k−1,16)` ≤ `retry_max`, `max(delay, Retry-After)`; без FAILED | `_park` |
+| Недоступность провайдера | WAITING_PROVIDER; `delay = max(Retry-After, retry_base)`; без FAILED | `_park` |
+| Неисправимые ошибки | `TypeError/AttributeError/NameError/...` → немедленный FAILED | `PERMANENT_ERRORS` |
+| Переключения | `provider_switches += 1` при смене фактического провайдера | `_note_provider` |
+| Backoff технических повторов | `min(base·2^(n−1), cap)·(1±jitter)`, ≥1s | `_backoff` |
+
+## 5. Дедупликация и защита от повторной обработки
+
+- Кандидаты: `_find_match` (нормализованные название+город+адрес) — повторный
+  импорт не создаёт дублей (`test_import_remains_unverified_and_deduplicates`).
+- Backlog: уникальность `(root_job_id, kind, dedupe_key)`; `dedupe_key`
+  кандидатов `candidate:{id}`, событий `event:{url}:{anchor}`.
+- События: `events_done` в контрольных точках — учреждение обрабатывается один раз.
+- Обработка кандидатов: `processing_status` ('ожидает обработки' → 'в очереди'
+  → 'обработано') — повторный импорт пропускает обработанное.
+- Идентификация: только точное совпадение; неопределённость → задача ручной
+  проверки; дубли реестра → обратимое слияние (`merge_service`).
+
+## 6. Происхождение (провенанс) каждого результата
+
+```mermaid
+flowchart LR
+    CALL["provider.research / research_events / analyze_image"] --> PC["ProviderCall:<br/>provider, model, prompt/schema_version,<br/>raw_response, validated, status<br/>(success И error-попытки)"]
+    PC --> RP["ResultProvenance:<br/>call_id + entity_type + entity_id"]
+    RP --> ENT["InstitutionCandidate / Claim / Evidence /<br/>visual_evidence (image_evidence)"]
+    ENT --> API["GET /api/... → поле provenance<br/>(for_entity)"]
+```
+
+Название модели не является критерием достоверности: валидация — цитаты,
+точные совпадения, ручная верификация (ТЗ §4).
+
+## 7. Взаимодействие с ручной верификацией
+
+- Отказ источника → `source_issues.record_failure`: статусы
+  (`source_assessments`, `source_attempts`), `ManualReviewTask('ожидает')`.
+- Успешная загрузка/идентификация → `auto_close_tasks`: утратившие актуальность
+  задачи закрываются (история в `ManualReviewAction`), ручные решения не
+  переписываются.
+- Решение ручной проверки → Claim/Evidence с `method='ручная проверка'`,
+  `manually_confirmed=true`; противоречия помечаются отдельным claim.
+
+## 8. Тестовое покрытие конвейера
+
+| Аспект | Тесты |
+|---|---|
+| Партия/переполнение/дедупликация (учреждения) | `test_research_service.py` (3) |
+| Переполнение мероприятий | `test_research_service.py::test_event_overflow_goes_to_backlog` |
+| Бюджеты квоты/повторов, контрольные точки, отмена/пауза | `test_quota_budget.py` (13) |
+| Восстановление после перезапуска | `test_recovery.py`, `test_queue.py` |
+| Fallback/классификация провайдеров | `test_provider_fallback.py` (5), `test_quota_budget.py` |
+| Валидация источников/утверждений | `test_claims.py`, `test_source_issues.py`, `test_identity.py` |
+| Ручная верификация/вложения/автозакрытие | `test_manual_review.py`, `test_manual_attachments.py`, `test_auto_close.py` |
+| Статистика/происхождение | `test_provider_stats.py` |

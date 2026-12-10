@@ -1,0 +1,34 @@
+%% AS-IS: Исследовательский конвейер — от поискового запроса до подтверждённого учреждения
+%% Основание: main.py (/api/search), research_runner.py, research_service.py,
+%% source_verification.py, claims_service.py; тесты test_quota_budget, test_research_service.
+%% Детали этапов (партия ≤ MAX_RESEARCH_ITEMS, цитатные ворота, веса score_claims) —
+%% в описании, RESEARCH_PIPELINE.md и DATA_MODEL.md.
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+
+    REQ["POST /api/search → ResearchJob(QUEUED)"]:::verified
+    EXEC["dispatch_due → execute_job: RUNNING"]:::verified
+    CTX["Context Builder (≤4000; приёмка)"]:::pending
+    CALL["provider.research: роутер, fallback"]:::pending
+    CLI["Codex CLI / OpenCode CLI"]:::external
+    IMP["import_research: партия + backlog"]:::verified
+    PROC["_process_candidate: загрузка источника"]:::verified
+    IDENT{"identify_candidate: точное совпадение?"}:::verified
+    CARD["Institution: карточка реестра"]:::verified
+    TASK["ManualReviewTask"]:::existing
+    EVENTS["_research_events (overflow → backlog)"]:::pending
+    CLAIMV["цитатная валидация: Claim + Evidence"]:::verified
+    DONE["score_claims → COMPLETED / PARTIALLY"]:::verified
+
+    REQ --> EXEC --> CTX --> CALL --> CLI
+    CLI -.->|"ответ модели (недоверенный)"| CALL
+    CALL --> IMP
+    IMP --> PROC --> IDENT
+    IDENT -->|"да"| CARD
+    IDENT -->|"нет"| TASK
+    CARD --> EVENTS --> CLAIMV --> DONE
+    TASK -->|"ручное решение"| CARD
+    IMP -.->|"переполнение партии"| DONE
