@@ -100,14 +100,22 @@ async def new_research(body: ResearchRequest, db: Session = Depends(get_db)):
     return {'id': job.id, 'status': job.status}
 
 @app.post('/api/research-jobs/{job_id}/continue', status_code=202)
-def continue_research(job_id: int, db: Session = Depends(get_db)):
+async def continue_research(job_id: int, db: Session = Depends(get_db)):
     """Штатное продолжение содержательного исследования накопленных
     результатов корневого задания (§ преемственности): новое задание со
     свежим бюджетом, связанным с корнем через ``continues_root`` и ссылки
     на уже найденные учреждения. Повторный discovery не выполняется;
     сохранённые актуальные документы переиспользуются без сетевых загрузок;
-    исчерпанный бюджет исходного задания не сбрасывается."""
-    from .timeutil import utcnow as _utcnow
+    исчерпанный бюджет исходного задания не сбрасывается.
+
+    Обработчик асинхронный: ``dispatch_due`` создаёт task текущего event
+    loop; синхронный обработчик исполняется в threadpool и приводил к
+    RuntimeError(no running event loop) → HTTP 500 при уже закоммиченном
+    задании (дефект P1-01 шестой приёмки). Повторная отправка запроса
+    идемпотентна: существующее продолжение корня возвращается как есть,
+    дубликаты оплачиваемой работы не создаются. Проверка и создание выполняются
+    без точек приостановки на event loop — конкурентные запросы сериализуются.
+    """
     job = db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(404, 'Задание не найдено')
@@ -115,6 +123,15 @@ def continue_research(job_id: int, db: Session = Depends(get_db)):
     root = db.get(ResearchJob, root_id)
     if root is None:
         raise HTTPException(404, 'Корневое задание не найдено')
+    existing = None
+    for candidate in db.scalars(select(ResearchJob).where(
+            ResearchJob.kind == 'backlog').order_by(ResearchJob.id.desc())):
+        if (candidate.result or {}).get('continues_root') == root_id:
+            existing = candidate
+            break
+    if existing is not None:
+        return {'id': existing.id, 'status': existing.status,
+                'continues_root': root_id, 'duplicate': True}
     root_result = dict(root.result or {})
     child = ResearchJob(
         provider=settings_service.effective()['provider_mode'],
@@ -126,13 +143,14 @@ def continue_research(job_id: int, db: Session = Depends(get_db)):
               f'источники и ранее выполненные направления.'),
         requested_locality=root.requested_locality,
         status=job_states.QUEUED, kind='backlog', parent_job_id=None,
-        attempt_count=0, next_attempt_at=_utcnow(),
+        attempt_count=0, next_attempt_at=utcnow(),
         result={'continues_root': root_id,
                 'identified': list(root_result.get('identified', [])),
                 'events_done': list(root_result.get('events_done', []))})
     db.add(child); db.commit(); db.refresh(child)
     dispatch_due(BASE_DIR)
-    return {'id': child.id, 'status': child.status, 'continues_root': root_id}
+    return {'id': child.id, 'status': child.status, 'continues_root': root_id,
+            'duplicate': False}
 
 @app.get('/api/research-jobs')
 def research_jobs(db: Session = Depends(get_db)):
@@ -162,7 +180,9 @@ class ProviderSettingsUpdate(BaseModel):
     vision_model: str | None = None
 
 @app.patch('/api/provider-settings')
-def update_provider_settings(body: ProviderSettingsUpdate):
+async def update_provider_settings(body: ProviderSettingsUpdate):
+    # Асинхронный обработчик: dispatch_due требует текущего event loop
+    # (тот же класс дефекта, что и P1-01).
     patch = {key: value for key, value in body.model_dump().items() if value is not None}
     try:
         updated = settings_service.update(patch)
@@ -257,7 +277,10 @@ def pause_job(job_id: int):
     return {'status': job_states.PAUSED}
 
 @app.post('/api/research-jobs/{job_id}/resume')
-def resume_job(job_id: int):
+async def resume_job(job_id: int):
+    # Асинхронный обработчик: resume вызывает dispatch_due (create_task
+    # текущего event loop) — синхронный handler в threadpool дал бы тот же
+    # сбой, что и P1-01.
     if not resume_research(job_id, BASE_DIR): raise HTTPException(404, 'Задание не приостановлено')
     return {'status': job_states.QUEUED}
 
