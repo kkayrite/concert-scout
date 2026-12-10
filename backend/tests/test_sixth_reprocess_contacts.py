@@ -154,3 +154,71 @@ def test_tool_protects_manual_contacts_and_is_idempotent(tmp_path):
     report2 = json.loads((out2 / 'reprocess-report.json').read_text(encoding='utf-8'))
     assert report2['totals']['removed_contacts'] == 0
     assert report2['totals']['protected_manual'] == 2
+
+
+SHARED_TEXT = ('Реквизиты Централизованная библиотечная система города Королёв. '
+               'Общий телефон +7 (495) 511-4954, почта cbs-korolev@yandex.ru.')
+
+
+def _build_shared_source_db(path):
+    """Ручной общий контакт ЦБС + автоматический общий контакт ЦБС."""
+    engine = create_engine('sqlite:///' + str(path))
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        inst = Institution(name='Библиотека №12', category='библиотека',
+                           locality='Королёв')
+        cand = InstitutionCandidate(name='Библиотека №12', category='библиотека',
+                                    locality='Королёв')
+        doc = SourceDocument(url='https://example.org/cbs/12/',
+                             canonical_url='https://example.org/cbs/12/',
+                             title='Библиотека №12 — Королёв', text=SHARED_TEXT,
+                             load_status='загружен',
+                             analysis_status='ожидает анализа', checksum='sh1')
+        s.add_all([inst, cand, doc])
+        s.flush()
+        s.add(CandidateInstitution(candidate_id=cand.id, institution_id=inst.id))
+        s.add(CandidateDocument(candidate_id=cand.id, document_id=doc.id))
+        now = utcnow()
+        s.add_all([
+            # РУЧНОЕ решение с общим контактом ЦБС: защищено, конфликт —
+            # предупреждение + задача повторной проверки (седьмая приёмка).
+            Contact(institution_id=inst.id, phone='+7 (495) 511-4954',
+                    source_url='https://example.org/cbs/12/',
+                    affiliation='не установлено', confirmed_at=now,
+                    checked_at=now),
+            # Автоматический общий контакт: подлежит удалению.
+            Contact(institution_id=inst.id, email='cbs-korolev@yandex.ru',
+                    source_url='https://example.org/cbs/12/',
+                    affiliation='не установлено', checked_at=now),
+        ])
+        s.flush()
+        s.commit()
+
+
+def test_tool_warns_not_fails_on_manual_shared_contact(tmp_path):
+    src = tmp_path / 'shared-input.db'
+    _build_shared_source_db(src)
+    out = tmp_path / 'out-shared'
+    # Инструмент НЕ должен завершаться ошибкой из-за защищённого ручного
+    # решения (седьмая приёмка: ошибка завершала обработку).
+    _run_tool(src, out)
+    processed = out / 'live-reprocessed.db'
+    rows = _contact_rows(processed)
+    phones = {r[0] for r in rows}
+    emails = {r[1] for r in rows}
+    assert '+7 (495) 511-4954' in phones, 'ручной общий контакт удалён'
+    assert 'cbs-korolev@yandex.ru' not in emails, 'автоматический общий контакт сохранён'
+    report = json.loads((out / 'reprocess-report.json').read_text(encoding='utf-8'))
+    assert report['totals']['removed_contacts'] == 1
+    assert report['totals']['protected_manual'] == 1
+    assert len(report['checks']['shared_cbs_contacts_manual']) == 1
+    assert report['checks']['shared_cbs_contacts_auto'] == []
+    assert report['warnings'], 'предупреждение о конфликте ручного решения не зафиксировано'
+    engine = create_engine('sqlite:///' + str(processed))
+    with Session(engine) as s:
+        tasks = s.scalars(select(ManualReviewTask).where(
+            ManualReviewTask.claim_subject == 'контакты')).all()
+        assert any('Вручную подтверждённый контакт' in (t.reason or '')
+                   or 'Вручную подтверждённый контакт' in (t.comment or '')
+                   for t in tasks), \
+            'задача (или комментарий к задаче) повторной проверки конфликта не созданы'

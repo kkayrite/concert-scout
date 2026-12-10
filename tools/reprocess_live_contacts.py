@@ -37,6 +37,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
+# Общие контакты системы ЦБС г. Королёв из живой приёмки 10.12.2026 (LIVE-01).
+SHARED_CBS_VALUES = ('+7 (495) 511-4954', 'cbs-korolev@yandex.ru')
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -74,6 +77,7 @@ def main():
                                      SourceDocument, ContactCandidate)
     from app.source_verification import (BRANCH_MARKERS, EMAIL_RE, PHONE_RE,
                                          extract_contacts)
+    from app.timeutil import utcnow
 
     def sha256(path):
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -218,20 +222,73 @@ def main():
                             'out_of_scope': out_of_scope_total,
                             'extracted_values_to_review': extracted_total}
 
-    with SessionLocal() as s:
+    with SessionLocal.begin() as s:
         confirmed = s.scalars(select(Contact)).all()
         candidates = s.scalar(select(func.count()).select_from(ContactCandidate))
         tasks = s.scalar(select(func.count()).select_from(ManualReviewTask).where(
             ManualReviewTask.claim_subject == 'контакты'))
-        shared_leaks = [
-            {'institution_id': c.institution_id, 'phone': c.phone, 'email': c.email}
-            for c in confirmed
-            if (c.phone or '') == '+7 (495) 511-4954'
-            or (c.email or '') == 'cbs-korolev@yandex.ru']
+        shared_rows = [c for c in confirmed
+                       if (c.phone or '') in SHARED_CBS_VALUES
+                       or (c.email or '') in SHARED_CBS_VALUES]
+        # Ручное решение (confirmed_at) НЕ изменяется и НЕ удаляется: если
+        # вручную подтверждённый контакт совпадает с общим контактом ЦБС,
+        # это конфликт сведений — создаётся задача повторной ручной проверки
+        # (седьмая приёмка: инструмент не должен завершаться ошибкой из-за
+        # защищённого ручного решения). Фатальной остаётся только ситуация
+        # автоматического присвоения общего контакта (обработка не сработала).
+        manual_leaks = [c for c in shared_rows if c.confirmed_at is not None]
+        auto_leaks = [c for c in shared_rows if c.confirmed_at is None]
+        for contact in manual_leaks:
+            doc = s.scalars(select(SourceDocument).where(
+                SourceDocument.url == contact.source_url)).first()
+            if doc is None and contact.source_url:
+                doc = s.scalars(select(SourceDocument).where(
+                    SourceDocument.canonical_url == contact.source_url)).first()
+            candidate_id = s.scalars(select(CandidateInstitution.candidate_id).where(
+                CandidateInstitution.institution_id == contact.institution_id)
+                ).first()
+            if doc is None or candidate_id is None:
+                continue
+            existing = s.scalar(select(ManualReviewTask).where(
+                ManualReviewTask.document_id == doc.id,
+                ManualReviewTask.candidate_id == candidate_id,
+                ManualReviewTask.claim_subject == 'контакты',
+                ManualReviewTask.status.in_(['ожидает', 'отложено'])))
+            if existing is not None:
+                # Задача по этому документу/кандидату уже есть: конфликт
+                # сведений фиксируется комментарием, дубли не создаются.
+                conflict = ('Вручную подтверждённый контакт совпадает с общим '
+                            'контактом ЦБС: проверьте принадлежность повторно')
+                if conflict not in (existing.comment or ''):
+                    existing.comment = ((existing.comment + '\n' + conflict)
+                                        if existing.comment else conflict)
+                    existing.updated_at = utcnow()
+                continue
+            s.add(ManualReviewTask(
+                document_id=doc.id, candidate_id=candidate_id,
+                reason='Вручную подтверждённый контакт совпадает с общим '
+                       'контактом системы ЦБС: проверьте принадлежность '
+                       'повторно (ручное решение не изменялось)',
+                question='Этот контакт действительно принадлежит данному '
+                         'учреждению, а не головной организации/другому '
+                         'филиалу?',
+                potential_value='Актуальные контакты учреждения',
+                claim_subject='контакты',
+                questions=[{'subject': 'контакты',
+                            'text': 'Этот контакт действительно принадлежит '
+                                    'данному учреждению, а не другой '
+                                    'организации системы?',
+                            'resolved': False, 'resolved_at': None}]))
         report['checks']['confirmed_contacts_after'] = len(confirmed)
         report['checks']['contact_candidates_after'] = candidates
         report['checks']['manual_review_contact_tasks'] = tasks
-        report['checks']['shared_cbs_contacts_confirmed'] = shared_leaks
+        report['checks']['shared_cbs_contacts_manual'] = [
+            {'institution_id': c.institution_id, 'phone': c.phone,
+             'email': c.email, 'confirmed_at': c.confirmed_at.isoformat()
+             if c.confirmed_at else None} for c in manual_leaks]
+        report['checks']['shared_cbs_contacts_auto'] = [
+            {'institution_id': c.institution_id, 'phone': c.phone,
+             'email': c.email} for c in auto_leaks]
 
     (out_dir / 'removed-contacts.json').write_text(
         json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -273,17 +330,37 @@ def main():
         report['checks']['xlsx_export'] = f'HTTP {export.status_code}'
 
     report['checks']['copy_db_sha256'] = sha256(dst)
+
+    # Вердикт: фатальна только ошибка обработки (автоматически присвоенные
+    # общие контакты). Ручные решения защищены: конфликт сведений отражается
+    # как предупреждение с задачей повторной проверки, инструмент завершается
+    # успешно (седьмая приёмка).
+    auto_leaks = report['checks'].get('shared_cbs_contacts_auto') or []
+    manual_leaks = report['checks'].get('shared_cbs_contacts_manual') or []
+    api_leaks = report['checks'].get('api_shared_contact_leaks') or []
+    xlsx_leaks = report['checks'].get('xlsx_shared_contact_leaks') or []
+    warnings = []
+    if manual_leaks or api_leaks or xlsx_leaks:
+        warnings.append({
+            'reason': 'вручную подтверждённые общие контакты ЦБС присутствуют '
+                      'в реестре/выгрузке; ручное решение не изменялось, '
+                      'создана задача повторной ручной проверки',
+            'manual_contacts': manual_leaks,
+            'api_rows': api_leaks, 'xlsx_rows': xlsx_leaks})
+    report['warnings'] = warnings
     (out_dir / 'reprocess-report.json').write_text(
         json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')
     print(json.dumps(report['totals'], ensure_ascii=False))
     print(json.dumps(report['checks'], ensure_ascii=False, indent=1)[:1200])
-    leaks = (report['checks'].get('api_shared_contact_leaks')
-             + report['checks'].get('xlsx_shared_contact_leaks', [])
-             + report['checks'].get('shared_cbs_contacts_confirmed', []))
-    if leaks:
-        raise SystemExit('ОШИБКА: общие контакты ЦБС остались в выгрузке: '
-                         + repr(leaks))
-    print('OK: общие контакты ЦБС не присвоены филиалам; карточки/API/Excel проверены')
+    if auto_leaks:
+        raise SystemExit('ОШИБКА: обработка не устранила автоматические общие '
+                         'контакты ЦБС: ' + repr(auto_leaks))
+    if warnings:
+        print('ПРЕДУПРЕЖДЕНИЕ: защищённое ручное решение содержит общий '
+              'контакт ЦБС — см. warnings в reprocess-report.json '
+              f'({len(manual_leaks)} контактов, задачи повторной проверки созданы)')
+    print('OK: общие контакты ЦБС автоматически не присвоены филиалам; '
+          'карточки/API/Excel проверены')
 
 
 if __name__ == '__main__':
