@@ -33,6 +33,11 @@ class Contact(Base):
     __tablename__ = "contacts"
     id: Mapped[int] = mapped_column(primary_key=True); institution_id: Mapped[int] = mapped_column(ForeignKey("institutions.id"))
     full_name: Mapped[str | None] = mapped_column(String(250)); role: Mapped[str | None] = mapped_column(String(250)); phone: Mapped[str | None] = mapped_column(String(100)); email: Mapped[str | None] = mapped_column(String(250)); source_url: Mapped[str | None] = mapped_column(String(1000)); checked_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow); is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Принадлежность и степень подтверждения: запись в Contact создаётся
+    # только после ручной проверки кандидата (ContactCandidate); извлечение
+    # regex'ом само по себе не подтверждает принадлежность учреждению.
+    affiliation: Mapped[str] = mapped_column(String(40), default="не установлено")
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
     institution = relationship("Institution", back_populates="contacts")
 class Source(Base):
     __tablename__ = "sources"

@@ -21,8 +21,10 @@ from .models import Institution
 from .provider_errors import (AllProvidersUnavailable, ProviderUnavailable,
                               failure_reason)
 from .provider_router import ResearchProvider
-from .research_models import (CandidateDocument, InstitutionCandidate,
-                              ProviderCall, ResearchJob, SourceDocument)
+from .research_models import (CandidateDocument, CandidateInstitution,
+                              CandidateJobLink, InstitutionCandidate,
+                              ProviderCall, ResearchJob, SourceAttempt,
+                              SourceDocument)
 from .research_service import import_research, normalized
 from .source_issues import record_failure, record_success
 from .source_verification import identify_candidate, load_document, save_document
@@ -132,6 +134,9 @@ async def _process_candidate(job_id: int, candidate_id: int) -> tuple[list[tuple
         candidate = session.get(InstitutionCandidate, candidate_id)
         if not candidate:
             return [], [f'кандидат {candidate_id} не найден']
+        if not _documents_budget_left(session, job_id):
+            return [], ['Жёсткий лимит загружаемых источников для задания исчерпан: '
+                        'загрузка пропущена, кандидат останется в очереди']
         locality = session.get(ResearchJob, job_id).requested_locality
         name = candidate.name
         urls = list(dict.fromkeys(session.scalars(
@@ -281,38 +286,133 @@ async def _drain_events(provider: ResearchProvider, job_id: int, root: int,
     return used
 
 
+def _root_job_ids(session, root: int) -> list[int]:
+    ids = [root]
+    ids += [j.id for j in session.scalars(select(ResearchJob).where(
+        ResearchJob.parent_job_id == root)).all()]
+    return ids
+
+
+def _calls_budget_left(session, root: int) -> bool:
+    """Жёсткий серверный лимит: количество вызовов провайдера на дерево
+    заданий (discovery + продолжения). Ограничение контролируемо сервером."""
+    limit = int(settings_service.effective().get('max_provider_calls_per_job') or 0)
+    if limit <= 0:
+        return True
+    used = len(session.scalars(select(ProviderCall).where(
+        ProviderCall.job_id.in_(_root_job_ids(session, root)))).all())
+    return used < limit
+
+
+def _documents_budget_left(session, job_id: int) -> bool:
+    """Жёсткий серверный лимит: количество загружаемых источников на дерево
+    заданий (по журналу попыток загрузки)."""
+    limit = int(settings_service.effective().get('max_documents_per_job') or 0)
+    if limit <= 0:
+        return True
+    used = len(session.scalars(select(SourceAttempt).where(
+        SourceAttempt.job_id.in_(_root_job_ids(session, _root_id_of(session, job_id)))
+    )).all())
+    return used < limit
+
+
+def _root_id_of(session, job_id: int) -> int:
+    job = session.get(ResearchJob, job_id)
+    return _root_id(job) if job else job_id
+
+
+def _known_names(session, root: int) -> list[str]:
+    """Ранее обнаруженные учреждения/кандидаты дерева заданий: последующие
+    направления исследования используют их и не перепроверяют."""
+    ids = _root_job_ids(session, root)
+    cand_ids = list(session.scalars(select(CandidateJobLink.candidate_id).where(
+        CandidateJobLink.job_id.in_(ids))).all())
+    names = list(session.scalars(select(InstitutionCandidate.name).where(
+        InstitutionCandidate.id.in_(cand_ids or [0]))).all())
+    inst_ids = list(session.scalars(select(CandidateInstitution.institution_id).where(
+        CandidateInstitution.candidate_id.in_(cand_ids or [0]))).all())
+    names += list(session.scalars(select(Institution.name).where(
+        Institution.id.in_(inst_ids or [0]))).all())
+    return list(dict.fromkeys(names))
+
+
+def _mark_direction_done(session, job_id: int, direction_id: int) -> None:
+    job = session.get(ResearchJob, job_id)
+    current = _result(job)
+    plan = current.get('search_plan') or []
+    for direction in plan:
+        if direction.get('id') == direction_id:
+            direction['status'] = 'done'
+    _remember(job, search_plan=plan)
+
+
 async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: int,
                     result: dict, failures: list[str]) -> int:
-    with SessionLocal() as session:
-        job = session.get(ResearchJob, job_id)
-        task = job.task
-        # Shared research memory: give the agent the relevant prior results
-        # (bounded, scoped to the locality) so it neither repeats nor loses them.
-        context = research_context.build_research_context(session, job)
-    prompt = research_context.compose_prompt(task, context)
-    response = await provider.research(prompt)
-    with SessionLocal.begin() as session:
-        job = session.get(ResearchJob, job_id)
-        call = _capture(session, job_id, provider)
-        _record_failed_calls(session, job_id, provider)
-        immediate, deferred = import_research(session, job, response, call=call,
-                                              batch_size=batch)
-        _remember(job, discovery_done=True, deferred=len(deferred),
-                  discovery_call_id=call.id)
-        _note_provider(job, provider)
-        job.total_discovered = len(response.institutions)
+    """Управляемое продолжение discovery: план направлений (география ×
+    категории), чекпоинт на каждое направление, жёсткий бюджет вызовов.
+    Неполный ответ модели не считается завершённым discovery: выполняются
+    все направления плана; завершение объёма отличается от доказанной
+    полноты выборки (sample_completeness всегда 'не доказана')."""
     used = 0
-    for candidate_id in immediate:
-        identified, problems = await _process_candidate(job_id, candidate_id)
-        failures.extend(problems)
+    discovered_total = 0
+    directions = list(result.get('search_plan') or [])
+    if not directions:
+        directions = [{'id': 0, 'locality': None, 'category': None,
+                       'status': 'pending'}]
+    for direction in directions:
+        if direction.get('status') == 'done':
+            continue
+        with SessionLocal() as session:
+            if not _calls_budget_left(session, root):
+                with SessionLocal.begin() as s:
+                    _remember(s.get(ResearchJob, job_id),
+                              research_limit_reached=True)
+                break
+            job = session.get(ResearchJob, job_id)
+            task = job.task
+            # Shared research memory: give the agent the relevant prior results
+            # (bounded, scoped to the locality) so it neither repeats nor loses them.
+            context = research_context.build_research_context(session, job)
+            known = _known_names(session, root)
+        scope = ''
+        if direction.get('locality'):
+            scope = (f' Направление поиска {direction["id"] + 1}: населённый пункт '
+                     f'{direction["locality"]}, категория {direction["category"]}.')
+        known_line = (' Ранее обнаружены (не повторяй и не перепроверяй): '
+                      + ', '.join(known)) if known else ''
+        prompt = research_context.compose_prompt(task + scope + known_line, context)
+        response = await provider.research(prompt)
         with SessionLocal.begin() as session:
             job = session.get(ResearchJob, job_id)
-            current = _result(job)
-            for institution_id, name, locality, cid in identified:
-                current = _add_identified(current, institution_id, name, locality, cid)
-            _remember(job, identified=current.get('identified', []))
-            job.processed_count = (job.processed_count or 0) + 1
+            call = _capture(session, job_id, provider)
+            _record_failed_calls(session, job_id, provider)
+            immediate, deferred = import_research(session, job, response, call=call,
+                                                  batch_size=batch)
+            _mark_direction_done(session, job_id, direction['id'])
+            _remember(job, discovery_done=True, deferred=len(deferred),
+                      discovery_call_id=call.id)
+            _note_provider(job, provider)
+        discovered_total += len(response.institutions)
         used += 1
+        for candidate_id in immediate:
+            identified, problems = await _process_candidate(job_id, candidate_id)
+            failures.extend(problems)
+            with SessionLocal.begin() as session:
+                job = session.get(ResearchJob, job_id)
+                current = _result(job)
+                for institution_id, name, locality, cid in identified:
+                    current = _add_identified(current, institution_id, name, locality, cid)
+                _remember(job, identified=current.get('identified', []))
+                job.processed_count = (job.processed_count or 0) + 1
+            used += 1
+    with SessionLocal.begin() as session:
+        job = session.get(ResearchJob, job_id)
+        current = _result(job)
+        plan = current.get('search_plan') or []
+        volume_done = bool(plan) and all(d.get('status') == 'done' for d in plan)
+        job.total_discovered = discovered_total
+        _remember(job, discovery_volume_done=volume_done,
+                  sample_completeness='не доказана')
     return used
 
 

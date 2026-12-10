@@ -21,3 +21,6 @@
 | [ADR-015](ADR-015-claim-aware-auto-close.md) | Claim-осведомлённое автозакрытие ручных проверок | Принято |
 | [ADR-016](ADR-016-discovery-without-prompt-quota.md) | Полнота discovery без промпт-квоты; партия = обработка | Принято |
 | [ADR-017](ADR-017-query-limit-persisted.md) | Лимит запросов поисковой сессии сохраняется и проверяем | Принято |
+| [ADR-018](ADR-018-hard-server-limits.md) | Жёсткие серверные лимиты отдельно от рекомендаций модели | Принято |
+| [ADR-019](ADR-019-managed-discovery-continuation.md) | Управляемое продолжение discovery; объём ≠ полнота | Принято |
+| [ADR-020](ADR-020-contact-candidates.md) | Контакты-кандидаты: обнаружение отдельно от подтверждения | Принято |

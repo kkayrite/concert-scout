@@ -18,7 +18,7 @@ flowchart TB
     PROC["_process_candidate: загрузка источника"]:::verified
     IDENT{"identify_candidate: точное совпадение?"}:::verified
     CARD["Institution: карточка реестра"]:::verified
-    CONTACT["extract_contacts: телефон/email<br/>с происхождением; филиал — ручная проверка"]:::verified
+    CONTACT["extract_contacts: кандидаты контактов<br/>с происхождением; подтверждение — вручную"]:::verified
     TASK["ManualReviewTask"]:::existing
     EVENTS["_research_events (overflow → backlog)"]:::pending
     CLAIMV["цитатная валидация: Claim + Evidence"]:::verified

@@ -9,7 +9,7 @@ import httpx
 from bs4 import BeautifulSoup
 from sqlalchemy import select
 from .models import Contact, Institution, Source
-from .research_models import InstitutionCandidate, CandidateDocument, CandidateInstitution, InstitutionDuplicate, SourceDocument, ManualReviewTask
+from .research_models import InstitutionCandidate, CandidateDocument, CandidateInstitution, InstitutionDuplicate, SourceDocument, ManualReviewTask, ContactCandidate
 from .research_service import normalized
 from .source_issues import auto_close_tasks
 from .timeutil import utcnow
@@ -64,42 +64,96 @@ PHONE_RE = re.compile(r'(?:\+7|8)[\s(]*\d{3}[)\s]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2}'
 BRANCH_MARKERS = ('филиал', 'отделение', 'представительство')
 
 
-def extract_contacts(session, institution, doc, candidate):
-    """Extract phone/email contacts from a confirmed source document.
+HEAD_MARKERS = ('головн', 'центральный', 'главный', 'управлени')
 
-    Contacts keep their provenance (source_url). When the source looks like a
-    branch page, a manual review task is created so that branch and head
-    organization contacts are verified separately (extraction is not proof of
-    affiliation).
+
+def _affiliation_near(text: str, value: str) -> str | None:
+    """Принадлежность контакта по контексту вокруг значения (±120 символов):
+    подсказка 'головная организация'/'филиал'; None при отсутствии маркеров
+    или при конфликте маркеров (несколько подразделений на одной странице)."""
+    idx = text.find(value)
+    if idx < 0:
+        return None
+    # Контекст только ПЕРЕД значением (60 символов): маркеры соседних
+    # телефонов/подразделений после значения не должны искажать подсказку.
+    window = text[max(0, idx - 60):idx].lower()
+    head = any(m in window for m in HEAD_MARKERS)
+    branch = any(m in window for m in BRANCH_MARKERS)
+    if head and branch:
+        return None  # конфликт маркеров: принадлежность не установлена
+    if head:
+        return 'головная организация'
+    if branch:
+        return 'филиал'
+    return None
+
+
+def extract_contacts(session, institution, doc, candidate):
+    """Извлекает телефон/email как КОНДИДАТЫ проверки (ContactCandidate).
+
+    Обнаружение контакта отделяется от подтверждения его принадлежности:
+    regex-находка сохраняет источник и подсказку принадлежности, но не
+    создаёт подтверждённый контакт — запись в Contact выполняется только
+    ручной проверкой кандидата. Для страниц-филиалов и кандидатов с
+    принадлежностью головной организации создаётся задача раздельной
+    ручной проверки; создание задачи не является защитой от публикации
+    ошибочных сведений (до подтверждения контакт не публикуется и не
+    выгружается).
     """
     text = doc.text or ''
+    title = (doc.title or '').lower()
+    page_branch = any(m in title for m in BRANCH_MARKERS)
     created = 0
-    for email in list(dict.fromkeys(EMAIL_RE.findall(text)))[:3]:
-        if not session.scalar(select(Contact).where(
-                Contact.institution_id == institution.id, Contact.email == email)):
-            session.add(Contact(institution_id=institution.id, email=email,
-                                source_url=doc.url))
-            created += 1
-    for phone in list(dict.fromkeys(PHONE_RE.findall(text)))[:2]:
-        if not session.scalar(select(Contact).where(
-                Contact.institution_id == institution.id, Contact.phone == phone)):
-            session.add(Contact(institution_id=institution.id, phone=phone,
-                                source_url=doc.url))
+    for kind, values in (('email', list(dict.fromkeys(EMAIL_RE.findall(text)))[:5]),
+                         ('phone', list(dict.fromkeys(PHONE_RE.findall(text)))[:5])):
+        for value in values:
+            hint = _affiliation_near(text, value)
+            existing = session.scalar(select(Contact).where(
+                Contact.institution_id == institution.id,
+                getattr(Contact, kind) == value))
+            if existing:
+                continue
+            dup = session.scalar(select(ContactCandidate).where(
+                ContactCandidate.institution_id == institution.id,
+                getattr(ContactCandidate, kind) == value,
+                ContactCandidate.status == 'не подтверждён'))
+            if dup:
+                continue
+            # Подтверждённым Contact считается только контакт без
+            # принадлежностных маркеров на странице, не являющейся
+            # филиалом: контакт головной организации или страница-филиал
+            # остаются кандидатами ручной проверки.
+            if hint is not None or page_branch:
+                session.add(ContactCandidate(
+                    institution_id=institution.id, candidate_id=candidate.id,
+                    phone=value if kind == 'phone' else None,
+                    email=value if kind == 'email' else None,
+                    affiliation_hint=hint, source_url=doc.url))
+            else:
+                session.add(Contact(institution_id=institution.id,
+                                   phone=value if kind == 'phone' else None,
+                                   email=value if kind == 'email' else None,
+                                   source_url=doc.url,
+                                   affiliation=hint or 'не установлено'))
             created += 1
     session.flush()
-    if created and any(m in (doc.title or '').lower() or m in text.lower()
-                       for m in BRANCH_MARKERS):
-        if not session.scalar(select(ManualReviewTask).where(
-                ManualReviewTask.document_id == doc.id,
-                ManualReviewTask.candidate_id == candidate.id,
-                ManualReviewTask.claim_subject == 'контакты',
-                ManualReviewTask.status.in_(['ожидает', 'отложено']))):
-            session.add(ManualReviewTask(
-                document_id=doc.id, candidate_id=candidate.id,
-                reason='Контакты извлечены из источника; принадлежность филиалу или головной организации не установлена',
-                question='Проверьте раздельно: контакт относится к филиалу или к головной организации?',
-                potential_value='Актуальные контакты учреждения',
-                claim_subject='контакты'))
+    if created:
+        head_hinted = session.scalar(select(ContactCandidate).where(
+            ContactCandidate.institution_id == institution.id,
+            ContactCandidate.status == 'не подтверждён',
+            ContactCandidate.affiliation_hint == 'головная организация'))
+        if page_branch or head_hinted:
+            if not session.scalar(select(ManualReviewTask).where(
+                    ManualReviewTask.document_id == doc.id,
+                    ManualReviewTask.candidate_id == candidate.id,
+                    ManualReviewTask.claim_subject == 'контакты',
+                    ManualReviewTask.status.in_(['ожидает', 'отложено']))):
+                session.add(ManualReviewTask(
+                    document_id=doc.id, candidate_id=candidate.id,
+                    reason='Контакты извлечены из источника; принадлежность филиалу или головной организации не установлена',
+                    question='Проверьте раздельно: контакт относится к филиалу или к головной организации?',
+                    potential_value='Актуальные контакты учреждения',
+                    claim_subject='контакты'))
     return created
 
 def public_url(url):

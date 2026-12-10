@@ -148,11 +148,18 @@ def test_contacts_extracted_with_branch_review(tmp_path):
         institution = identify_candidate(s, cand, doc, 'Королёв')
         s.commit()
         assert institution is not None
+        # Страница-филиал: контакты остаются кандидатами ручной проверки
+        # (обнаружение ≠ подтверждение принадлежности).
         contacts = s.scalars(select(Contact).where(
             Contact.institution_id == institution.id)).all()
-        assert {c.phone for c in contacts if c.phone} == {'+7 495 123-45-67'}
-        assert {c.email for c in contacts if c.email} == {'library@example.org'}
-        assert all(c.source_url == doc.url for c in contacts)
+        assert contacts == []
+        from app.research_models import ContactCandidate
+        candidates = s.scalars(select(ContactCandidate).where(
+            ContactCandidate.institution_id == institution.id,
+            ContactCandidate.status == 'не подтверждён')).all()
+        assert {c.phone for c in candidates if c.phone} == {'+7 495 123-45-67'}
+        assert {c.email for c in candidates if c.email} == {'library@example.org'}
+        assert all(c.source_url == doc.url for c in candidates)
         task = s.scalar(select(ManualReviewTask).where(
             ManualReviewTask.claim_subject == 'контакты'))
         assert task is not None  # раздельная проверка филиала
@@ -170,7 +177,9 @@ def test_query_limit_persisted(tmp_path, monkeypatch):
                           query_limit=7), db))
         job = db.get(ResearchJob, result['job_ids'][0])
         assert job.query_limit == 7
-        assert 'Ограничение запросов: 7' in job.task
+        assert 'не более 7 поисковых направлений' in job.task
+        plan = (job.result or {}).get('search_plan') or []
+        assert len(plan) == 1  # 1 locality × 1 category, план сохраняется
 
 
 def test_current_executor_only_for_active_call():

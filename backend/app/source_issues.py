@@ -1,5 +1,5 @@
 """Source availability and manual review are independent of truth of claims."""
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from .research_models import (SourceDocument, SourceAssessment, SourceAttempt,
                               ManualReviewTask, ManualReviewAction,
                               CandidateDocument)
@@ -8,37 +8,63 @@ from .timeutil import utcnow
 # States that may be closed automatically: not yet decided by a human.
 OPEN_TASK_STATES = ('ожидает', 'отложено')
 
-# Markers that a subject-less task is about source availability (its blocker
-# was the unloadable source). Loading the source resolves such a blocker; it
-# is NOT confirmation of any content claim.
-AVAILABILITY_MARKERS = ('robots', 'captcha', 'капча', 'доступ ограничен',
-                        'connecterror', 'timeout', 'не загружен', 'загрузк',
-                        'недоступ', 'http')
+# Предмет проверки задачи (claim subject). Для задач без явного
+# claim_subject предмет выводится из ВОПРОСА (поставленного вопроса),
+# затем из причины; при отсутствии однозначного предмета задача НЕ
+# закрывается автоматически. Совпадение учреждения/кандидата/документа не
+# является основанием для закрытия: закрывает только доказательство,
+# непосредственно отвечающее на поставленный вопрос.
+IDENTITY_MARKERS = ('то же учреждение', 'то же самое', 'после переезда',
+                    'отдельный филиал', 'идентификац', 'это то же')
+INSTRUMENT_MARKERS = ('пианино', 'рояль', 'инструмент', 'фотографи',
+                      'помещени', 'акустическ')
+CONCERT_MARKERS = ('состоялся ли концерт', 'концертной деятельности',
+                   'состояние концерта', 'публикац')
+AVAILABILITY_MARKERS = ('откройте источник', 'robots', 'captcha', 'капча',
+                        'доступ ограничен', 'connecterror', 'timeout',
+                        'не загружен', 'загрузк', 'недоступ', 'http')
+# Маркеры содержательного вопроса: составной вопрос ("откройте источник и
+# проверьте, относится ли он к учреждению...") не является чисто
+# available-задачей — загрузка источника не отвечает на его содержательную
+# часть, такая задача остаётся открытой.
+CONTENT_MARKERS = ('учреждени', 'содержит', 'подтвержд', 'относится ли')
 
 
-def _closable_by_load(task) -> bool:
-    if task.claim_subject == 'доступность источника':
-        return True
-    if task.claim_subject is not None:
-        return False
-    text = f'{task.reason or ""} {task.question or ""}'.lower()
-    return any(marker in text for marker in AVAILABILITY_MARKERS)
+def _effective_subject(task) -> str | None:
+    """Subject of the task: explicit claim_subject, else derived from the
+    question first (the posed question defines the subject), then the reason.
+    Tasks without an unambiguously established subject return None and are
+    never closed automatically."""
+    if task.claim_subject:
+        return task.claim_subject
+    for text in ((task.question or '').lower(), (task.reason or '').lower()):
+        if not text:
+            continue
+        if any(marker in text for marker in IDENTITY_MARKERS):
+            return 'идентификация'
+        if any(marker in text for marker in INSTRUMENT_MARKERS):
+            return 'инструмент'
+        if any(marker in text for marker in CONCERT_MARKERS):
+            return 'состояние концерта'
+        if any(marker in text for marker in AVAILABILITY_MARKERS):
+            if any(marker in text for marker in CONTENT_MARKERS):
+                return None
+            return 'доступность источника'
+    return None
 
 
 def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
                      confirming_document_id=None, comment: str) -> int:
     """Close only the tasks whose own claim the new evidence confirms.
 
-    Identity confirmation (``candidate_id`` + ``confirming_document_id``)
-    closes identification tasks (``claim_subject='идентификация'``) and
-    subject-less tasks bound to the confirming document. Tasks about other
-    claims (``инструмент``, ``состояние концерта``, ``контакты``, ...) stay
-    open: confirming one claim never closes the verification of another.
-
-    Source load (``canonical_url``) closes availability tasks
-    (``claim_subject='доступность источника'``) and subject-less tasks whose
-    reason/question is about the unloadable source. A successful load is not
-    confirmation of the content claim of a task.
+    Identity confirmation (``candidate_id``) closes tasks whose established
+    subject is ``идентификация``. Source load (``canonical_url``) closes tasks
+    whose established subject is ``доступность источника`` (the blocker was
+    the unloadable source). Tasks about other claims (``инструмент``,
+    ``состояние концерта``, ``контакты``), tasks with composite content
+    questions and tasks without an unambiguously established subject stay
+    open: a match of institution/candidate/document and a successful load are
+    not confirmation of the claim posed in the question.
 
     Manual decisions are never overwritten — only tasks in open states are
     closed, and every closure is recorded as history (ManualReviewAction).
@@ -46,18 +72,12 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
     """
     found: dict[int, ManualReviewTask] = {}
     if candidate_id is not None:
-        conditions = [ManualReviewTask.candidate_id == candidate_id,
-                      ManualReviewTask.status.in_(OPEN_TASK_STATES)]
-        if confirming_document_id is not None:
-            conditions.append(or_(
-                ManualReviewTask.claim_subject == 'идентификация',
-                and_(ManualReviewTask.claim_subject.is_(None),
-                     ManualReviewTask.document_id == confirming_document_id)))
-        else:
-            conditions.append(ManualReviewTask.claim_subject == 'идентификация')
         for task in session.scalars(
-                select(ManualReviewTask).where(*conditions)).all():
-            found[task.id] = task
+                select(ManualReviewTask).where(
+                    ManualReviewTask.candidate_id == candidate_id,
+                    ManualReviewTask.status.in_(OPEN_TASK_STATES))).all():
+            if _effective_subject(task) == 'идентификация':
+                found[task.id] = task
     if canonical_url is not None:
         for task in session.scalars(
                 select(ManualReviewTask).where(
@@ -66,7 +86,7 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
                         select(SourceDocument.id).where(
                             SourceDocument.canonical_url == canonical_url)))
         ).all():
-            if _closable_by_load(task):
+            if _effective_subject(task) == 'доступность источника':
                 found[task.id] = task
     if not found:
         return 0

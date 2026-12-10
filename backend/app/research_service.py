@@ -86,8 +86,12 @@ def import_research(session: Session, job: ResearchJob, response: ResearchRespon
                 kind='candidate', dedupe_key=f'candidate:{candidate.id}',
                 candidate_id=candidate.id, payload=item.model_dump(mode='json'))
             deferred.append(candidate.id)
-    job.result = {'institutions': [item.model_dump(mode='json') for item in all_items],
-                  'deferred': len(deferred)}
+    # Слияние, а не замещение: контрольные точки плана/идентификации
+    # не должны стираться импортом очередной партии.
+    current = dict(job.result or {})
+    current['institutions'] = [item.model_dump(mode='json') for item in all_items]
+    current['deferred'] = len(deferred)
+    job.result = current
     job.total_discovered = len(all_items)
     job.updated_at = utcnow()
     session.flush()

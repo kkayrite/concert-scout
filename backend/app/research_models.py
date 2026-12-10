@@ -326,3 +326,24 @@ class AppSetting(Base):
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     value: Mapped[object] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ContactCandidate(Base):
+    """Контакт-кандидат: извлечён из источника, принадлежность НЕ подтверждена.
+
+    Разделение обнаружения и подтверждения: regex-извлечение находит телефон/
+    email в тексте документа, но не устанавливает, филиалу ли он принадлежит
+    или головной организации. Кандидат хранит источник и подсказку
+    принадлежности; в Contact запись создаётся только ручной проверкой.
+    """
+    __tablename__ = 'contact_candidates'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    institution_id: Mapped[int | None] = mapped_column(ForeignKey('institutions.id'))
+    candidate_id: Mapped[int | None] = mapped_column(ForeignKey('institution_candidates.id'))
+    phone: Mapped[str | None] = mapped_column(String(100))
+    email: Mapped[str | None] = mapped_column(String(250))
+    affiliation_hint: Mapped[str | None] = mapped_column(String(40))
+    source_url: Mapped[str | None] = mapped_column(String(1000))
+    status: Mapped[str] = mapped_column(String(30), default='не подтверждён')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)

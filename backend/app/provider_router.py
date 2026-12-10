@@ -122,6 +122,14 @@ def provider_status() -> dict:
         'cooldown_seconds': settings['cooldown_seconds'],
         'current_executor': current,
         'last_completed_call': last_completed,
+        # Жёсткие серверные лимиты; query_limit — жёсткий лимит числа
+        # поисковых направлений задания. Внутренние вызовы веб-поиска
+        # внешних CLI сервером не контролируются (см. ADR-018).
+        'limits': {
+            'max_provider_calls_per_job': settings['max_provider_calls_per_job'],
+            'max_documents_per_job': settings['max_documents_per_job'],
+            'query_limit': 'направления поиска задания (жёсткий лимит)',
+        },
         'endpoints': endpoint_rows,
         'groups': [row for row in states if row['group']],
         'switch_reasons': reasons,

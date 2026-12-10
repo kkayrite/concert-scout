@@ -9,9 +9,9 @@ from sqlalchemy import select, func
 from openpyxl import Workbook
 from .database import Base, engine, get_db
 from .models import Institution, Contact, Source, Instrument, SearchRun
-from .schemas import SearchRequest, InstitutionUpdate
+from .schemas import SearchRequest, InstitutionUpdate, ContactDecision
 from .search import build_queries, discover, fetch_page, classify_instrument
-from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment, ProviderCall, ReviewAttachment
+from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment, ProviderCall, ReviewAttachment, ContactCandidate
 from .research_runner import (cancel as cancel_research, dispatch_due, pause as pause_research,
                               recover_interrupted, resume as resume_research,
                               start_scheduler, stop_scheduler)
@@ -350,7 +350,25 @@ def as_dict(x):
     documents=db.scalars(select(SourceDocument).join(CandidateDocument,CandidateDocument.document_id==SourceDocument.id).join(CandidateInstitution,CandidateInstitution.candidate_id==CandidateDocument.candidate_id).where(CandidateInstitution.institution_id==x.id,SourceDocument.load_status=='загружен')).all()
     images=[{'document_id':d.id,'url':url,'source_url':d.url,'published_at':d.published_at.isoformat() if d.published_at else None} for d in documents for url in (d.image_urls or [])]
     visual=[{'id':e.id,'image_url':e.image_url,'description':e.visual_description,'source_url':d.url,'status':'требует проверки','provenance':for_entity(db,'image_evidence',e.id)} for e,d in db.execute(select(Evidence,SourceDocument).join(SourceDocument,SourceDocument.id==Evidence.document_id).join(CandidateDocument,CandidateDocument.document_id==SourceDocument.id).join(CandidateInstitution,CandidateInstitution.candidate_id==CandidateDocument.candidate_id).where(CandidateInstitution.institution_id==x.id,Evidence.kind=='визуальное предположение модели')).all()]
-    return {"id":x.id,"name":x.name,"category":x.category,"category_priority":x.category_priority,"locality":x.locality,"address":x.address,"website":x.website,"description":x.description,"distance_km":x.distance_km,"freshness_status":x.freshness_status,"research_status":x.research_status,"crm_status":x.crm_status,"score":evaluation['confirmed'],"potential_score":evaluation['potential'],"score_details":evaluation['details'],"completeness":evaluation['completeness'],"claims":claims,"images":images,"visual_evidence":visual,"user_notes":x.user_notes,"checked_at":x.checked_at.isoformat() if x.checked_at else None,"contacts":[{"id":c.id,"full_name":c.full_name,"role":c.role,"phone":c.phone,"email":c.email,"source_url":c.source_url} for c in x.contacts],"sources":[{"id":s.id,"url":s.url,"title":s.title,"source_type":s.source_type,"extracted_text":s.extracted_text} for s in x.sources],"instruments":[{"id":i.id,"kind":i.kind,"confidence":i.confidence,"evidence_url":i.evidence_url,"owned_by_institution":i.owned_by_institution,"available_for_performance":i.available_for_performance} for i in x.instruments]}
+    return {"id":x.id,"name":x.name,"category":x.category,"category_priority":x.category_priority,"locality":x.locality,"address":x.address,"website":x.website,"description":x.description,"distance_km":x.distance_km,"freshness_status":x.freshness_status,"research_status":x.research_status,"crm_status":x.crm_status,"score":evaluation['confirmed'],"potential_score":evaluation['potential'],"score_details":evaluation['details'],"completeness":evaluation['completeness'],"claims":claims,"images":images,"visual_evidence":visual,"user_notes":x.user_notes,"checked_at":x.checked_at.isoformat() if x.checked_at else None,"contacts":[{"id":c.id,"full_name":c.full_name,"role":c.role,"phone":c.phone,"email":c.email,"source_url":c.source_url,"affiliation":c.affiliation,"confirmed_at":c.confirmed_at.isoformat() if c.confirmed_at else None} for c in x.contacts],"contact_candidates":[{"id":cc.id,"phone":cc.phone,"email":cc.email,"affiliation_hint":cc.affiliation_hint,"source_url":cc.source_url,"status":cc.status} for cc in db.scalars(select(ContactCandidate).where(ContactCandidate.institution_id==x.id,ContactCandidate.status=='не подтверждён')).all()],"sources":[{"id":s.id,"url":s.url,"title":s.title,"source_type":s.source_type,"extracted_text":s.extracted_text} for s in x.sources],"instruments":[{"id":i.id,"kind":i.kind,"confidence":i.confidence,"evidence_url":i.evidence_url,"owned_by_institution":i.owned_by_institution,"available_for_performance":i.available_for_performance} for i in x.instruments]}
+@app.patch("/api/contacts/candidates/{candidate_pk}")
+def decide_contact_candidate(candidate_pk:int, body:ContactDecision, db:Session=Depends(get_db)):
+    """Ручное решение по контакту-кандидату: подтверждение или опровержение
+    принадлежности. Подтверждённый контакт получает принадлежность и
+    confirmed_at; неподтверждённые кандидаты не публикуются и не выгружаются."""
+    cc=db.get(ContactCandidate,candidate_pk)
+    if not cc: raise HTTPException(404,"Кандидат контакта не найден")
+    if cc.status!='не подтверждён': raise HTTPException(409,"Кандидат уже решён")
+    cc.decided_at=utcnow()
+    if body.decision=='подтвердить':
+        cc.status='подтверждён'
+        db.add(Contact(institution_id=cc.institution_id,phone=cc.phone,email=cc.email,
+                       source_url=cc.source_url,
+                       affiliation=body.affiliation or cc.affiliation_hint or 'не установлено',
+                       confirmed_at=utcnow()))
+    else:
+        cc.status='опровергнут'
+    db.commit(); return {"ok":True}
 @app.get("/api/health")
 def health(): return {"status":"ok"}
 @app.get("/api/settings")
@@ -386,11 +404,27 @@ async def search(body:SearchRequest, db:Session=Depends(get_db)):
     for locality in body.localities:
         task = f'Найди реально существующие учреждения: {", ".join(body.categories)}. Населённый пункт: {locality}, Московская область. Исключить: {", ".join(body.excluded_terms)}. Для каждого укажи официальное название, адрес точно как на странице, категорию, город и URL открытых первоисточников.'
         mode = settings_service.effective()['provider_mode']
-        task += f' Ограничение запросов: {body.query_limit} поисковых запросов.'
+        # Жёсткий серверный лимит: план направлений (география × категории)
+        # обрезается по query_limit; рекомендации для модели сервером не
+        # гарантируются и отдельным текстом помечены как рекомендация.
+        task += (f' Жёсткий серверный лимит задания: не более {body.query_limit} '
+                 f'поисковых направлений. Формат и полнота ответа модели — '
+                 f'рекомендация, сервер её не гарантирует.')
         job=ResearchJob(provider=mode,task=task,requested_locality=locality,
                         status=job_states.QUEUED,kind='discovery',
                         query_limit=body.query_limit)
-        db.add(job); db.commit(); db.refresh(job); jobs.append(job.id)
+        db.add(job); db.flush()
+        plan=[{'locality':locality,'category':cat} for cat in body.categories]
+        truncated=False
+        if len(plan) > body.query_limit:
+            plan=plan[:body.query_limit]; truncated=True
+        job.result={'search_plan':[{'id':i,'locality':d['locality'],
+                                    'category':d['category'],'status':'pending'}
+                                   for i,d in enumerate(plan)],
+                    'plan_truncated':truncated,
+                    'sample_completeness':'не доказана',
+                    'discovery_volume_done':False}
+        db.commit(); db.refresh(job); jobs.append(job.id)
     dispatch_due(BASE_DIR)
     return {'status':'запущено','job_ids':jobs}
     run=SearchRun(parameters=body.model_dump()); db.add(run); db.commit(); db.refresh(run); log=[]; found=0; errors=0
@@ -428,7 +462,12 @@ def export_xlsx(db:Session=Depends(get_db)):
         return "'"+value if isinstance(value,str) and value.lstrip().startswith(('=','+','-','@')) else value
     for x in db.scalars(select(Institution).where(verified_only()).order_by(Institution.name)):
         scores=score_claims(db,x.id)
-        contacts='; '.join(filter(None,[v for c in x.contacts for v in (c.phone,c.email)]))
+        # Экспорт: только подтверждённые контакты (Contact), с принадлежностью;
+        # неподтверждённые кандидаты в экспорт не попадают.
+        contacts='; '.join(filter(None,[
+            (c.phone or c.email) + (f' [{c.affiliation}]' if c.affiliation
+                                    and c.affiliation != 'не установлено' else '')
+            for c in x.contacts]))
         evidence_urls=db.scalars(select(SourceDocument.url).join(Evidence,Evidence.document_id==SourceDocument.id).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(Claim,Claim.id==ClaimEvidence.claim_id).where(Claim.institution_id==x.id)).all()
         sources='; '.join(dict.fromkeys([s.url for s in x.sources]+list(evidence_urls)))
         sheet.append([safe(v) for v in [x.name,x.locality,x.category,x.address,x.website,contacts,sources,scores['confirmed'],scores['completeness'],x.crm_status]])

@@ -23,6 +23,10 @@ _ADDITIVE = {
     'manual_review_tasks': {
         'claim_subject': 'VARCHAR(60)',
     },
+    'contacts': {
+        'affiliation': "VARCHAR(40) DEFAULT 'не установлено'",
+        'confirmed_at': 'DATETIME',
+    },
     'institution_candidates': {
         'processing_status': "VARCHAR(40) DEFAULT 'ожидает обработки'",
         'processed_at': 'DATETIME',

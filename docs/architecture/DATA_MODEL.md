@@ -51,6 +51,8 @@ erDiagram
         string source_url
         datetime checked_at
         bool is_primary
+        string affiliation "принадлежность: головная организация/филиал/не установлено"
+        datetime confirmed_at "nullable; заполняется ручной проверкой кандидата"
     }
     sources {
         int id PK
@@ -275,7 +277,7 @@ erDiagram
         int processed_count
         datetime created_at
         datetime updated_at
-        json result "контрольные точки: discovery_done, identified, events_done, deferred"
+        json result "контрольные точки: discovery_done, identified, events_done, deferred, search_plan (направления с чекпоинтами), discovery_volume_done, sample_completeness (всегда 'не доказана'), research_limit_reached"
         text error
     }
     research_backlog {
@@ -405,6 +407,18 @@ erDiagram
         datetime created_at
         datetime updated_at
         text comment
+    }
+    contact_candidates {
+        int id PK
+        int institution_id FK "nullable"
+        int candidate_id FK "nullable"
+        string phone "nullable"
+        string email "nullable"
+        string affiliation_hint "головная организация/филиал/NULL при конфликте маркеров"
+        string source_url "nullable"
+        string status "не подтверждён/подтверждён/опровергнут"
+        datetime created_at
+        datetime decided_at "nullable"
     }
     manual_review_actions {
         int id PK
