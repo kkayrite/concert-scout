@@ -136,6 +136,9 @@ class ResearchJob(Base):
     model: Mapped[str | None] = mapped_column(String(200))
     task: Mapped[str] = mapped_column(Text)
     requested_locality: Mapped[str] = mapped_column(String(160))
+    # Сохранённый лимит запросов поисковой сессии (SearchRequest.query_limit):
+    # сохраняется, включается в задание и проверяем в UI/API.
+    query_limit: Mapped[int | None] = mapped_column(Integer)
     # Canonical durable state; see app.job_states.
     status: Mapped[str] = mapped_column(String(60), default='QUEUED')
     kind: Mapped[str] = mapped_column(String(40), default='discovery')
@@ -196,6 +199,11 @@ class ManualReviewTask(Base):
     potential_value: Mapped[str] = mapped_column(Text)
     priority: Mapped[str] = mapped_column(String(30), default='обычный')
     status: Mapped[str] = mapped_column(String(40), default='ожидает')
+    # Утверждение, проверка которого constitui задачу ('идентификация',
+    # 'доступность источника', 'состояние концерта', 'инструмент', 'контакты').
+    # Автоматическое закрытие claim-осведомлённое: подтверждение одного
+    # утверждения не закрывает задачу о другом утверждении.
+    claim_subject: Mapped[str | None] = mapped_column(String(60))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     comment: Mapped[str | None] = mapped_column(Text)

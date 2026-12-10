@@ -386,8 +386,10 @@ async def search(body:SearchRequest, db:Session=Depends(get_db)):
     for locality in body.localities:
         task = f'Найди реально существующие учреждения: {", ".join(body.categories)}. Населённый пункт: {locality}, Московская область. Исключить: {", ".join(body.excluded_terms)}. Для каждого укажи официальное название, адрес точно как на странице, категорию, город и URL открытых первоисточников.'
         mode = settings_service.effective()['provider_mode']
+        task += f' Ограничение запросов: {body.query_limit} поисковых запросов.'
         job=ResearchJob(provider=mode,task=task,requested_locality=locality,
-                        status=job_states.QUEUED,kind='discovery')
+                        status=job_states.QUEUED,kind='discovery',
+                        query_limit=body.query_limit)
         db.add(job); db.commit(); db.refresh(job); jobs.append(job.id)
     dispatch_due(BASE_DIR)
     return {'status':'запущено','job_ids':jobs}

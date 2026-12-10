@@ -8,7 +8,7 @@ from urllib.robotparser import RobotFileParser
 import httpx
 from bs4 import BeautifulSoup
 from sqlalchemy import select
-from .models import Institution, Source
+from .models import Contact, Institution, Source
 from .research_models import InstitutionCandidate, CandidateDocument, CandidateInstitution, InstitutionDuplicate, SourceDocument, ManualReviewTask
 from .research_service import normalized
 from .source_issues import auto_close_tasks
@@ -19,28 +19,88 @@ def addresses_equivalent(first, second):
     return bool(a and b and (a==b or (min(len(a),len(b))>=12 and (a.endswith(b) or b.endswith(a)))))
 
 def category_supported(category, title):
-    """Only classify if the source itself contains a matching category marker."""
+    """Only classify if the source itself contains a matching category marker.
+
+    Qualifiers inside the category (e.g. 'военный' in 'военный госпиталь')
+    require independent evidence in the title: a private hospital is not a
+    military hospital without military markers, a children's hospital is not
+    a military one, etc. Base marker alone is never sufficient for a
+    qualified category.
+    """
     category, title = normalized(category), normalized(title)
     groups = (
-        ('библиотек', ('библиотек',)),
-        ('госпитал', ('госпитал',)),
-        ('реабилитац', ('реабилитац',)),
-        ('пансионат', ('пансионат',)),
-        ('интернат', ('интернат',)),
-        ('долголети', ('долголети',)),
-        ('социальн', ('социальн',)),
-        ('музе', ('музе',)),
-        ('галере', ('галере',)),
-        ('санатор', ('санатор',)),
-        ('домучен', ('домучен',)),
+        ('библиотек', ('библиотек',), ()),
+        ('госпитал', ('госпитал',), (
+            ('воен', ('воен', 'армейск', 'гарнизон', 'оборон', 'военно-медицинск')),
+            ('детск', ('детск',)),
+            ('психиатр', ('психиатр',)),
+            ('инфекцион', ('инфекцион',)),
+        )),
+        ('реабилитац', ('реабилитац',), ()),
+        ('пансионат', ('пансионат',), ()),
+        ('интернат', ('интернат',), ()),
+        ('долголети', ('долголети',), ()),
+        ('социальн', ('социальн',), ()),
+        ('музе', ('музе',), ()),
+        ('галере', ('галере',), ()),
+        ('санатор', ('санатор',), ()),
+        ('домучен', ('домучен',), ()),
     )
-    for marker, evidence in groups:
+    for marker, evidence, qualifiers in groups:
         if marker in category:
-            return any(term in title for term in evidence)
+            if not any(term in title for term in evidence):
+                return False
+            for qmarker, qevidence in qualifiers:
+                if qmarker in category and not any(t in title for t in qevidence):
+                    return False
+            return True
     return False
 
 USER_AGENT = 'ConcertScout/0.1 (+local public source research)'
 MAX_BYTES = 2_000_000
+
+EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+PHONE_RE = re.compile(r'(?:\+7|8)[\s(]*\d{3}[)\s]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2}')
+BRANCH_MARKERS = ('филиал', 'отделение', 'представительство')
+
+
+def extract_contacts(session, institution, doc, candidate):
+    """Extract phone/email contacts from a confirmed source document.
+
+    Contacts keep their provenance (source_url). When the source looks like a
+    branch page, a manual review task is created so that branch and head
+    organization contacts are verified separately (extraction is not proof of
+    affiliation).
+    """
+    text = doc.text or ''
+    created = 0
+    for email in list(dict.fromkeys(EMAIL_RE.findall(text)))[:3]:
+        if not session.scalar(select(Contact).where(
+                Contact.institution_id == institution.id, Contact.email == email)):
+            session.add(Contact(institution_id=institution.id, email=email,
+                                source_url=doc.url))
+            created += 1
+    for phone in list(dict.fromkeys(PHONE_RE.findall(text)))[:2]:
+        if not session.scalar(select(Contact).where(
+                Contact.institution_id == institution.id, Contact.phone == phone)):
+            session.add(Contact(institution_id=institution.id, phone=phone,
+                                source_url=doc.url))
+            created += 1
+    session.flush()
+    if created and any(m in (doc.title or '').lower() or m in text.lower()
+                       for m in BRANCH_MARKERS):
+        if not session.scalar(select(ManualReviewTask).where(
+                ManualReviewTask.document_id == doc.id,
+                ManualReviewTask.candidate_id == candidate.id,
+                ManualReviewTask.claim_subject == 'контакты',
+                ManualReviewTask.status.in_(['ожидает', 'отложено']))):
+            session.add(ManualReviewTask(
+                document_id=doc.id, candidate_id=candidate.id,
+                reason='Контакты извлечены из источника; принадлежность филиалу или головной организации не установлена',
+                question='Проверьте раздельно: контакт относится к филиалу или к головной организации?',
+                potential_value='Актуальные контакты учреждения',
+                claim_subject='контакты'))
+    return created
 
 def public_url(url):
     p = urlsplit(url)
@@ -117,7 +177,7 @@ def identify_candidate(session, candidate, doc, requested_locality):
     if same_name and not existing:
         candidate.status='обнаружено возможное совпадение'; candidate.possible_duplicates=[i.id for i in same_name]
         task=session.scalar(select(ManualReviewTask).where(ManualReviewTask.candidate_id==candidate.id,ManualReviewTask.document_id==doc.id,ManualReviewTask.status.in_(['ожидает','отложено'])))
-        if not task: session.add(ManualReviewTask(candidate_id=candidate.id,document_id=doc.id,reason='Совпадает название, но адрес отличается',question='Это то же учреждение после переезда или отдельный филиал?',potential_value='Предотвращение ошибочного объединения или дубля',priority='обычный'))
+        if not task: session.add(ManualReviewTask(candidate_id=candidate.id,document_id=doc.id,reason='Совпадает название, но адрес отличается',question='Это то же учреждение после переезда или отдельный филиал?',potential_value='Предотвращение ошибочного объединения или дубля',priority='обычный',claim_subject='идентификация'))
         return None
     if len(existing) > 1:
         candidate.status='обнаружено возможное совпадение'; return None
@@ -134,10 +194,12 @@ def identify_candidate(session, candidate, doc, requested_locality):
         session.add(Source(institution_id=institution.id, url=doc.url, source_type='источник идентификации', title=doc.title, extracted_text=doc.text))
     candidate.status = 'подтверждён' if not existing else 'объединён с существующим учреждением'
     candidate.researched_at = utcnow()
-    # Точное совпадение с загруженным источником — достаточное альтернативное
-    # подтверждение: открытые задачи по кандидату и источнику закрываются.
+    # Точное совпадение с загруженным источником закрывает только задачи
+    # проверки идентичности (своего утверждения); задачи о других утверждениях
+    # (инструмент, состояние концерта, контакты) остаются открытыми.
     auto_close_tasks(session, candidate_id=candidate.id,
-                     canonical_url=doc.canonical_url,
-                     comment='Закрыто автоматически: учреждение подтверждено точным совпадением с загруженным источником.')
+                     confirming_document_id=doc.id,
+                     comment='Закрыто автоматически: идентичность подтверждена точным совпадением с загруженным источником.')
+    extract_contacts(session, institution, doc, candidate)
     session.flush()
     return institution

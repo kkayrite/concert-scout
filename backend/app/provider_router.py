@@ -84,20 +84,25 @@ def provider_status() -> dict:
         pending = list(session.scalars(select(ResearchJob).where(
             ResearchJob.status.in_(tuple(job_states.DISPATCHABLE))
         ).order_by(ResearchJob.next_attempt_at, ResearchJob.id)).all())
+        # Текущий исполнитель — только активный (незавершённый) вызов;
+        # завершённый вызов не является активной работой (дефект приёмки).
+        active_call = session.scalar(select(ProviderCall).where(
+            ProviderCall.finished_at.is_(None)).order_by(ProviderCall.id.desc()))
         last_call = session.scalar(select(ProviderCall).where(
             ProviderCall.status == 'success').order_by(ProviderCall.id.desc()))
         counts = {}
         for job in session.scalars(select(ResearchJob)).all():
             counts[job.status] = counts.get(job.status, 0) + 1
-    current = None
-    if last_call:
-        current = {
-            'provider': last_call.provider,
-            'model': last_call.model,
-            'job_id': last_call.job_id,
-            'finished_at': last_call.finished_at.isoformat() if last_call.finished_at else None,
-            'kind': last_call.kind,
+    def _call_view(call):
+        return {
+            'provider': call.provider,
+            'model': call.model,
+            'job_id': call.job_id,
+            'finished_at': call.finished_at.isoformat() if call.finished_at else None,
+            'kind': call.kind,
         }
+    current = _call_view(active_call) if active_call else None
+    last_completed = _call_view(last_call) if last_call else None
     reasons = [
         {'provider': row['provider'], 'model': row['model'],
          'reason': row['reason'], 'message': row['last_error'],
@@ -116,6 +121,7 @@ def provider_status() -> dict:
         },
         'cooldown_seconds': settings['cooldown_seconds'],
         'current_executor': current,
+        'last_completed_call': last_completed,
         'endpoints': endpoint_rows,
         'groups': [row for row in states if row['group']],
         'switch_reasons': reasons,

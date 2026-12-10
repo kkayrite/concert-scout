@@ -62,5 +62,6 @@ async def analyze_source_image(document_id: int, image_url: str, workdir: Path,
         existing=db.scalar(select(ManualReviewTask).where(ManualReviewTask.document_id==document_id,ManualReviewTask.candidate_id==candidate_id,ManualReviewTask.status.in_(['ожидает','отложено'])))
         if not existing:
             db.add(ManualReviewTask(document_id=document_id,candidate_id=candidate_id,reason='Визуальный анализ требует подтверждения',
-                question='Проверьте фотографию и видимые признаки; принадлежность и доступность инструмента уточняются отдельно.',potential_value='Возможные сведения о помещении или инструменте',priority='высокий' if result.instrument in ('рояль','пианино') else 'обычный'))
+                question='Проверьте фотографию и видимые признаки; принадлежность и доступность инструмента уточняются отдельно.',potential_value='Возможные сведения о помещении или инструменте',priority='высокий' if result.instrument in ('рояль','пианино') else 'обычный',
+                claim_subject='инструмент'))
         return {'evidence_id':evidence.id,'result':result.model_dump()}
