@@ -6,15 +6,18 @@ from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, selectinload, object_session
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from openpyxl import Workbook
 from .database import Base, engine, get_db
 from .models import Institution, Contact, Source, Instrument, SearchRun
 from .schemas import SearchRequest, InstitutionUpdate, ContactDecision, QuestionDecision
 from .search import build_queries, discover, fetch_page, classify_instrument
-from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment, ProviderCall, ReviewAttachment, ContactCandidate
+from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment, ProviderCall, ReviewAttachment, ContactCandidate, ResearchOperationKey
 from .research_runner import (cancel as cancel_research, dispatch_due, pause as pause_research,
                               recover_interrupted, resume as resume_research,
-                              start_scheduler, stop_scheduler)
+                              start_scheduler, stop_scheduler,
+                              _create_continuation as create_continuation,
+                              old_cycle_can_continue, pending_work)
 from .provider_errors import ProviderUnavailable
 from .provider_router import provider_status
 from . import job_states, settings_service
@@ -99,6 +102,44 @@ async def new_research(body: ResearchRequest, db: Session = Depends(get_db)):
     dispatch_due(BASE_DIR)
     return {'id': job.id, 'status': job.status}
 
+# Состояния, в которых задание продолжения фактически может выполняться или
+# быть возобновлено (E8-02/P1-06: решение НЕ принимается по одному названию
+# статуса — PARTIALLY_COMPLETED оценивается по очереди и бюджету в шагах 4-5).
+_ACTIVE_CONTINUE_STATUSES = (
+    job_states.QUEUED, job_states.RUNNING, job_states.WAITING_PROVIDER,
+    job_states.WAITING_QUOTA, job_states.RETRY_SCHEDULED, job_states.PAUSED,
+)
+
+
+def _lookup_operation_key(db: Session, key: str):
+    """Задание, привязанное к идентификатору операции (таблица ключей с
+    уникальностью БД: один ключ — одно задание, задание — несколько ключей)."""
+    return db.scalar(
+        select(ResearchJob).join(
+            ResearchOperationKey, ResearchOperationKey.job_id == ResearchJob.id
+        ).where(ResearchOperationKey.operation_key == key))
+
+
+def _bind_operation_key(db: Session, key: str | None, job_id: int) -> bool:
+    """Принятый ключ сохраняется транзакционно ДО успешного HTTP-ответа.
+    False — ключ уже принадлежит другому заданию (конкурентная отправка):
+    вызывающий повторляет поиск по ключу."""
+    if not key:
+        return True
+    try:
+        db.add(ResearchOperationKey(operation_key=key, job_id=job_id))
+        db.commit()
+        return True
+    except IntegrityError:
+        db.rollback()
+        return False
+
+
+def _continue_response(job, root_id, duplicate, reason):
+    return {'id': job.id, 'status': job.status, 'continues_root': root_id,
+            'duplicate': duplicate, 'reason': reason}
+
+
 @app.post('/api/research-jobs/{job_id}/continue', status_code=202)
 async def continue_research(job_id: int, request: Request,
                             db: Session = Depends(get_db)):
@@ -106,35 +147,40 @@ async def continue_research(job_id: int, request: Request,
     результатов корневого задания (§ преемственности): задание со свежим
     бюджетом, связанным с корнем через ``continues_root`` и ссылки на уже
     найденные учреждения. Повторный discovery не выполняется; сохранённые
-    актуальные документы переиспользуются без сетевых загрузок; исчерпанный
-    бюджет исходного задания не сбрасывается.
+    актуальные документы переиспользуются без сетевых загрузок; исторические
+    счётчики бюджета исходного задания не сбрасываются; накопленные документы,
+    утверждения, доказательства и контрольные точки сохраняются.
 
     Обработчик асинхронный: ``dispatch_due`` создаёт task текущего event
     loop; синхронный обработчик исполняется в threadpool и приводил к
     RuntimeError(no running event loop) → HTTP 500 при уже закоммиченном
-    задании (дефект P1-01 шестой приёмки). Проверка и создание выполняются
-    без точек приостановки на event loop — конкурентные запросы сериализуются.
+    задании (P1-01 шестой приёмки). Обработчик не имеет точек приостановки
+    между проверкой и записью — конкурентные запросы сериализуются;
+    уникальность ключа дополнительно защищена ограничением БД.
 
-    Идемпотентность и намеренные повторные циклы (дефект седьмой приёмки:
-    защита от дублей не должна блокировать новое продолжение после
-    завершения предыдущего). Заголовок ``Idempotency-Key`` — идентификатор
-    операции клиента (до 200 символов):
+    Контракт идемпотентности и циклов (E8-01/E8-02 восьмой приёмки).
+    Заголовок ``Idempotency-Key`` — идентификатор операции клиента
+    (до 200 символов), хранится в таблице ``research_operation_keys``:
 
-    - тот же ключ возвращает ранее созданное задание НЕЗАВИСИМО от его
-      состояния (включая COMPLETED/FAILED/CANCELLED) — повторная отправка
-      после потери HTTP-ответа не создаёт оплачиваемую работу;
-    - активное продолжение корня (QUEUED, RUNNING, WAITING_PROVIDER,
-      WAITING_QUOTA, RETRY_SCHEDULED, PAUSED, PARTIALLY_COMPLETED) —
-      любой запрос (с ключом или без) возвращает его: защита от дублирования
-      оплачиваемой работы; ключ привязывается к заданию, если ещё не привязан;
-    - активное внутреннее продолжение дерева (остаток, перенесённый в очередь)
-      возвращается так же — новое продолжение не создаётся поверх активного;
-    - предыдущий цикл завершён (COMPLETED/FAILED/CANCELLED) и активных
-      продолжений нет: запрос с новым ключом или без ключа создаёт НОВОЕ
-      намеренное продолжение (новый исследовательский цикл);
-    - возобновление существующего задания (PAUSED → /resume) не смешивается
-      с созданием нового цикла: /continue никогда не возобналяет и не
-      создаёт второе задание поверх активного.
+    1. повтор любого РАНЕЕ ПРИНЯТОГО ключа возвращает то же задание при
+       ЛЮБОМ его состоянии (включая COMPLETED/FAILED/CANCELLED и
+       PARTIALLY_COMPLETED) — потерянный HTTP-ответ не создаёт оплачиваемую
+       работу; один ключ соответствует одному заданию, одно задание может
+       иметь несколько ключей;
+    2. активное продолжение корня (QUEUED, RUNNING, WAITING_PROVIDER,
+       WAITING_QUOTA, RETRY_SCHEDULED, PAUSED) — возвращается как есть
+       (защита оплачиваемой работы); ключ привязывается к нему транзакционно;
+    3. активное внутреннее продолжение дерева (остаток, перенесённый в
+       очередь) — возвращается так же; ключ привязывается;
+    4. есть pending-работа очереди старого корня И ресурсы цикла ещё
+       позволяют — существующий цикл штатно продолжается внутренним
+       продолжением (старый бюджет); новое задание-цикл не создаётся;
+    5. иначе (предыдущий цикл завершён, в том числе частично вследствие
+       исчерпания ресурсов; либо продолжаться в выделенных ресурсах нельзя) —
+       создаётся НОВОЕ намеренное продолжение с НОВЫМ бюджетом, связанным с
+       корнем; ключ привязывается в той же транзакции, что и задание;
+    6. возобновление существующего задания (PAUSED → /resume) не смешивается
+       с созданием нового цикла.
 
     Ответ: ``id``, ``status``, ``continues_root``, ``duplicate``,
     ``reason`` (created / idempotency_key / active_continuation /
@@ -149,51 +195,54 @@ async def continue_research(job_id: int, request: Request,
     if root is None:
         raise HTTPException(404, 'Корневое задание не найдено')
 
-    # 1) Повтор операции с тем же идентификатором: ранее созданное задание
-    #    возвращается даже после завершения.
+    # 1) Повтор принятого ключа операции: то же задание, любое состояние.
     if key:
-        for candidate in db.scalars(select(ResearchJob).where(
-                ResearchJob.kind == 'backlog').order_by(ResearchJob.id)):
-            if (candidate.result or {}).get('operation_id') == key:
-                return {'id': candidate.id, 'status': candidate.status,
-                        'continues_root': (candidate.result or {}).get('continues_root'),
-                        'duplicate': True, 'reason': 'idempotency_key'}
+        replay = _lookup_operation_key(db, key)
+        if replay is not None:
+            return _continue_response(
+                replay, (replay.result or {}).get('continues_root') or root_id,
+                True, 'idempotency_key')
 
-    # 2) Активное продолжение корня: существующее задание, а не дубликат.
+    def _replay_or_fail(candidate, reason):
+        """Привязать ключ к возвращаемому заданию; при конкурентной гонке
+        повторить поиск по ключу (уникальность БД)."""
+        if not _bind_operation_key(db, key, candidate.id):
+            replay = _lookup_operation_key(db, key) if key else None
+            if replay is not None:
+                return _continue_response(replay, root_id, True, 'idempotency_key')
+        return _continue_response(candidate, root_id, True, reason)
+
+    # 2) Активное продолжение корня.
     for candidate in db.scalars(select(ResearchJob).where(
             ResearchJob.kind == 'backlog').order_by(ResearchJob.id.desc())):
         result = candidate.result or {}
         if (result.get('continues_root') == root_id
-                and not job_states.is_terminal(candidate.status)):
-            if key and not result.get('operation_id'):
-                # Привязка идентификатора операции к возвращённому заданию:
-                # последующий повтор с тем же ключом вернёт это же задание.
-                candidate.result = {**result, 'operation_id': key}
-                db.commit()
-            return {'id': candidate.id, 'status': candidate.status,
-                    'continues_root': root_id, 'duplicate': True,
-                    'reason': 'active_continuation'}
+                and job_states.normalize(candidate.status)
+                in _ACTIVE_CONTINUE_STATUSES):
+            return _replay_or_fail(candidate, 'active_continuation')
 
-    # 3) Активное внутреннее продолжение дерева (остаток в очереди).
+    # 3) Активное внутреннее продолжение дерева.
     for candidate in db.scalars(select(ResearchJob).where(
             ResearchJob.parent_job_id == root_id,
             ResearchJob.kind == 'backlog').order_by(ResearchJob.id.desc())):
-        if not job_states.is_terminal(candidate.status):
-            if key and not (candidate.result or {}).get('operation_id'):
-                candidate.result = {**(candidate.result or {}), 'operation_id': key}
-                db.commit()
-            return {'id': candidate.id, 'status': candidate.status,
-                    'continues_root': root_id, 'duplicate': True,
-                    'reason': 'internal_continuation'}
+        if job_states.normalize(candidate.status) in _ACTIVE_CONTINUE_STATUSES:
+            return _replay_or_fail(candidate, 'internal_continuation')
 
-    # 4) Предыдущий цикл завершён (или продолжений нет): намеренное новое
-    #    продолжение с новым (или тем же свободным) идентификатором операции.
+    # 4) Pending-работа старого корня + ресурсы: штатное продолжение цикла
+    #    внутренним продолжением (старый бюджет сохраняется).
+    candidate_pending, event_pending = pending_work(root_id)
+    if candidate_pending + event_pending > 0 and old_cycle_can_continue(root_id):
+        child_id = create_continuation(root_id, 0, job.provider, job.model,
+                                       job.task, job.requested_locality)
+        child = db.get(ResearchJob, child_id)
+        return _replay_or_fail(child, 'internal_continuation')
+
+    # 5) Новое намеренное продолжение: новый бюджет, наследование состояния
+    #    корня; ключ привязывается в той же транзакции, что и задание.
     root_result = dict(root.result or {})
     child_result = {'continues_root': root_id,
                     'identified': list(root_result.get('identified', [])),
                     'events_done': list(root_result.get('events_done', []))}
-    if key:
-        child_result['operation_id'] = key
     child = ResearchJob(
         provider=settings_service.effective()['provider_mode'],
         task=(f'Продолжение содержательного исследования учреждений корневого '
@@ -206,10 +255,21 @@ async def continue_research(job_id: int, request: Request,
         status=job_states.QUEUED, kind='backlog', parent_job_id=None,
         attempt_count=0, next_attempt_at=utcnow(),
         result=child_result)
-    db.add(child); db.commit(); db.refresh(child)
+    db.add(child)
+    try:
+        db.flush()
+        if key:
+            db.add(ResearchOperationKey(operation_key=key, job_id=child.id))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        replay = _lookup_operation_key(db, key) if key else None
+        if replay is not None:
+            return _continue_response(replay, root_id, True, 'idempotency_key')
+        raise
+    db.refresh(child)
     dispatch_due(BASE_DIR)
-    return {'id': child.id, 'status': child.status, 'continues_root': root_id,
-            'duplicate': False, 'reason': 'created'}
+    return _continue_response(child, root_id, False, 'created')
 
 @app.get('/api/research-jobs')
 def research_jobs(db: Session = Depends(get_db)):
@@ -621,11 +681,17 @@ def export_xlsx(db:Session=Depends(get_db)):
         return "'"+value if isinstance(value,str) and value.lstrip().startswith(('=','+','-','@')) else value
     for x in db.scalars(select(Institution).where(verified_only()).order_by(Institution.name)):
         scores=score_claims(db,x.id)
-        # Экспорт: только подтверждённые контакты (Contact), с принадлежностью;
-        # неподтверждённые кандидаты в экспорт не попадают.
+        # Экспорт: только подтверждённые контакты (Contact). confirmed_at
+        # подтверждает ДАННЫЕ контакта, а не его принадлежность учреждению
+        # (E8-03/P1-07): принадлежность показывается явно — общий контакт
+        # головной организации/библиотечной системы помечается своей
+        # принадлежностью, неустановленная — явной отметкой, чтобы контакт
+        # не выглядел подтверждённым контактом конкретного филиала.
+        # Неподтверждённые кандидаты в экспорт не попадают.
         contacts='; '.join(filter(None,[
             (c.phone or c.email) + (f' [{c.affiliation}]' if c.affiliation
-                                    and c.affiliation != 'не установлено' else '')
+                                    and c.affiliation != 'не установлено'
+                                    else ' [принадлежность не подтверждена]')
             for c in x.contacts]))
         evidence_urls=db.scalars(select(SourceDocument.url).join(Evidence,Evidence.document_id==SourceDocument.id).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(Claim,Claim.id==ClaimEvidence.claim_id).where(Claim.institution_id==x.id)).all()
         sources='; '.join(dict.fromkeys([s.url for s in x.sources]+list(evidence_urls)))

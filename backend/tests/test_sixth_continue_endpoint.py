@@ -125,8 +125,6 @@ def _seed_continuation(factory, root_id, status, *, operation_id=None,
     result = {'identified': [], 'events_done': []}
     if with_continues:
         result['continues_root'] = root_id
-    if operation_id:
-        result['operation_id'] = operation_id
     with factory.begin() as s:
         child = ResearchJob(provider='codex', model='t', task='продолжение',
                             requested_locality='Королёв', status=status,
@@ -135,6 +133,11 @@ def _seed_continuation(factory, root_id, status, *, operation_id=None,
                             result=result)
         s.add(child)
         s.flush()
+        if operation_id:
+            # Ключ операции хранится в таблице ключей (E8-01/P1-05).
+            from app.research_models import ResearchOperationKey
+            s.add(ResearchOperationKey(operation_key=operation_id,
+                                       job_id=child.id))
         return child.id
 
 
@@ -164,10 +167,12 @@ def _job_status(factory, job_id):
         return job.status if job else None
 
 
+# PARTIALLY_COMPLETED исключено из «активных» состояний (E8-02/P1-06):
+# решение о новом цикле принимается по очереди и бюджету, а не по названию
+# статуса — см. test_partial_completion_* в test_eighth_acceptance.py.
 ACTIVE_STATES = (job_states.QUEUED, job_states.RUNNING,
                  job_states.WAITING_PROVIDER, job_states.WAITING_QUOTA,
-                 job_states.RETRY_SCHEDULED, job_states.PAUSED,
-                 job_states.PARTIALLY_COMPLETED)
+                 job_states.RETRY_SCHEDULED, job_states.PAUSED)
 TERMINAL_STATES = (job_states.COMPLETED, job_states.FAILED,
                    job_states.CANCELLED)
 
@@ -258,6 +263,21 @@ def test_active_state_returns_existing_continuation(api_env, state):
                         headers={'Idempotency-Key': 'op-new'})
     assert other.json()['id'] == child_id
     assert other.json()['duplicate'] is True
+
+
+def test_partially_completed_without_pending_creates_new_cycle(api_env):
+    """E8-02/P1-06: PARTIALLY_COMPLETED сам по себе не «активное» состояние —
+    при отсутствии pending-работы и активных продолжений намеренный запрос
+    создаёт новое продолжение."""
+    engine, factory = api_env
+    root_id = _seed_root(factory)
+    _seed_continuation(factory, root_id, job_states.PARTIALLY_COMPLETED)
+    client = TestClient(fastapi_app)
+    response = client.post(f'/api/research-jobs/{root_id}/continue')
+    assert response.status_code == 202
+    body = response.json()
+    assert body['duplicate'] is False and body['reason'] == 'created'
+    assert _backlog_count(factory) == 2
 
 
 def test_active_internal_continuation_blocks_new_cycle(api_env):

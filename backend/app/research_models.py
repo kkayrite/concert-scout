@@ -316,6 +316,21 @@ class ProviderCall(Base):
     followup_provider: Mapped[str | None] = mapped_column(String(60))
 
 
+class ResearchOperationKey(Base):
+    """Идентемпотентность операций API (дефект E8-01/P1-05): ключ операции
+    связан ровно с одним заданием; одно задание может иметь несколько ключей
+    (повторы клиента, конкурентные запросы). Каждый принятый ключ фиксируется
+    в транзакции до успешного HTTP-ответа и переживает завершение задания и
+    перезапуск приложения. Уникальность ключа обеспечивается ограничением БД.
+    """
+    __tablename__ = 'research_operation_keys'
+    __table_args__ = (UniqueConstraint('operation_key', name='uq_research_operation_key'),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    operation_key: Mapped[str] = mapped_column(String(200), index=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey('research_jobs.id'))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class ResultProvenance(Base):
     """Links one stored result (candidate, evidence, claim) to its model call."""
     __tablename__ = 'result_provenance'

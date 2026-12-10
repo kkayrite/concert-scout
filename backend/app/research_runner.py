@@ -729,6 +729,33 @@ def _pending_counts(root: int) -> tuple[int, int]:
                 backlog.pending_count(session, root, 'event'))
 
 
+def pending_work(root: int) -> tuple[int, int]:
+    """Публичная обёртка: число.pending-задач очереди дерева (кандидаты,
+    события). Используется маршрутом /continue для решения: продолжает ли
+    существующий цикл работу или требуется новый цикл."""
+    return _pending_counts(root)
+
+
+def old_cycle_can_continue(root: int) -> bool:
+    """Можно ли существующему исследовательскому циклу продолжаться в
+    рамках выделенных ресурсов (E8-02/P1-06).
+
+    Частичное завершение вследствие исчерпания бюджетов означает, что цикл
+    в выделенных ресурсах продолжаться не может: намеренный новый запрос
+    должен получить связанный цикл с НОВЫМ бюджетом. Исторические счётчики
+    бюджетов не сбрасываются ни при продолжении, ни при новом цикле;
+    накопленные документы/утверждения/доказательства/контрольные точки
+    сохраняются в обоих случаях."""
+    settings = settings_service.effective()
+    with SessionLocal() as session:
+        snap = research_budget.snapshot(session, root)
+    doc_limit = int(settings.get('max_documents_per_job') or 0)
+    ev_limit = int(settings.get('max_event_calls_per_job') or 0)
+    doc_left = (doc_limit - snap['document_loads']) if doc_limit > 0 else 1
+    ev_left = (ev_limit - snap['event_calls']) if ev_limit > 0 else 1
+    return doc_left > 0 or ev_left > 0
+
+
 # ---------------------------------------------------------------------------
 # Преемственность заданий и чередование этапов (P0 после живой приёмки).
 # Состояние дерева (identified/events_done) принадлежит корневому заданию:
