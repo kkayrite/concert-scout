@@ -106,10 +106,13 @@ def _record_failed_calls(session, job_id: int, provider) -> None:
             session, job_id=job_id, kind=attempt.get('kind') or 'research',
             provider=attempt.get('provider') or 'unknown',
             model=attempt.get('model') or 'unknown',
-            prompt_version=None, schema=None, raw_response=None,
+            prompt_version=attempt.get('prompt_version'), schema=attempt.get('schema_version'),
+            raw_response=attempt.get('raw_response'),
             validated=False, validation_result='rejected', status='error',
+            validation_error=attempt.get('validation_error'),
             error_reason=attempt.get('reason'),
-            retry_after_seconds=attempt.get('retry_after'))
+            retry_after_seconds=attempt.get('retry_after'),
+            followup_provider=attempt.get('followup_provider'))
 
 
 def _remember(job: ResearchJob, **values) -> None:

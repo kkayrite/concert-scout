@@ -171,11 +171,15 @@ class ResearchProvider(LLMProvider):
         self.last_attempt_started = False
 
     def _note_attempt_failure(self, endpoint: Endpoint, method: str, reason: str,
-                              exc: BaseException, retry_after: float | None) -> None:
+                              exc: BaseException, retry_after: float | None, provider=None) -> None:
         self.last_attempt_failures.append({
             'provider': endpoint.provider, 'model': endpoint.model,
             'reason': reason, 'error': str(exc)[-2000:],
             'retry_after': retry_after,
+            'raw_response': getattr(provider, 'last_raw', None),
+            'schema_version': getattr(provider, 'last_schema_version', None),
+            'prompt_version': getattr(provider, 'last_prompt_version', None),
+            'validation_error': getattr(provider, 'last_validation_error', None),
             'kind': {'research': 'research', 'research_events': 'events',
                      'analyze_image': 'image'}.get(method, 'research'),
         })
@@ -271,7 +275,7 @@ class ResearchProvider(LLMProvider):
                     group=False, error=str(exc))
                 earliest = allowed if earliest is None else min(earliest, allowed)
                 failures.append(f'{endpoint.provider}/{endpoint.model}: {reason}')
-                self._note_attempt_failure(endpoint, method, reason, exc, None)
+                self._note_attempt_failure(endpoint, method, reason, exc, None, provider)
                 continue
             except ValueError as exc:
                 # The model answered, but the answer is unusable (schema/JSON).
@@ -285,7 +289,7 @@ class ResearchProvider(LLMProvider):
                 saw_validation = True
                 failures.append(f'{endpoint.provider}/{endpoint.model}: '
                                 'невалидный ответ модели')
-                self._note_attempt_failure(endpoint, method, 'invalid_output', exc, None)
+                self._note_attempt_failure(endpoint, method, 'invalid_output', exc, None, provider)
                 continue
             except Exception as exc:
                 # Transient execution error of this endpoint (CLI crash, network,
@@ -299,10 +303,15 @@ class ResearchProvider(LLMProvider):
                     group=False, error=str(exc))
                 earliest = allowed if earliest is None else min(earliest, allowed)
                 failures.append(f'{endpoint.provider}/{endpoint.model}: {reason}')
-                self._note_attempt_failure(endpoint, method, reason, exc, None)
+                self._note_attempt_failure(endpoint, method, reason, exc, None, provider)
                 continue
             else:
                 provider_state.record_success(endpoint.provider, endpoint.model)
+                # Связь отклонённых/неудачных попыток с последующим fallback:
+                # каждая запись неудачи этого вызова отмечает провайдера,
+                # который в итоге ответил успешно.
+                for attempt in self.last_attempt_failures:
+                    attempt.setdefault('followup_provider', endpoint.provider)
                 self.last_provider = endpoint.provider
                 self.last_model = getattr(provider, 'last_model', None) or endpoint.model
                 self.last_raw = getattr(provider, 'last_raw', None)

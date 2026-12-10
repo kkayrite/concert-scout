@@ -309,6 +309,11 @@ class ProviderCall(Base):
     status: Mapped[str] = mapped_column(String(30), default='success')
     error_reason: Mapped[str | None] = mapped_column(String(60))
     retry_after_seconds: Mapped[float | None] = mapped_column(Float)
+    # Провайдер, который ответил успешно после данного отклонённого/неудачного
+    # вызова в том же маршруте (связь отклонённого ответа с последующим
+    # fallback). None — если в этом вызове маршрута успешного продолжения не
+    # было или оно ещё не произошло на момент записи.
+    followup_provider: Mapped[str | None] = mapped_column(String(60))
 
 
 class ResultProvenance(Base):

@@ -29,6 +29,13 @@ def schema_version(response_model) -> str:
     return 'schema-' + hashlib.sha256(payload.encode('utf-8')).hexdigest()[:12]
 
 
+# Diagnostic ceiling for a stored raw answer. Raw answers are kept verbatim
+# (before normalization/transformation) so rejected outputs stay diagnosable;
+# the ceiling only guards the local database against pathological payloads.
+# Truncation is always declared in ``validation_error`` — never silent.
+RAW_RESPONSE_LIMIT = 4_000_000
+
+
 def create_call(session, *, job_id: int | None, kind: str, provider: str,
                 model: str, prompt_version: str, schema: str | None,
                 raw_response: str | None, validated: bool,
@@ -36,17 +43,23 @@ def create_call(session, *, job_id: int | None, kind: str, provider: str,
                 validation_error: str | None = None,
                 status: str = 'success', error_reason: str | None = None,
                 retry_after_seconds: float | None = None,
-                started_at: datetime | None = None) -> ProviderCall:
+                started_at: datetime | None = None,
+                followup_provider: str | None = None) -> ProviderCall:
     ensure_tables()
+    if raw_response is not None and len(raw_response) > RAW_RESPONSE_LIMIT:
+        raw_response = raw_response[:RAW_RESPONSE_LIMIT]
+        marker = f' [raw_response усечён до {RAW_RESPONSE_LIMIT} символов]'
+        validation_error = (validation_error or '') + marker
     call = ProviderCall(
         job_id=job_id, kind=kind, provider=provider, model=model,
         started_at=started_at or utcnow(), finished_at=utcnow(),
         prompt_version=prompt_version, schema_version=schema,
-        raw_response=(raw_response or '')[:1_000_000] or None,
+        raw_response=raw_response if raw_response is not None else None,
         validated=bool(validated),
         validation_result=validation_result or ('validated' if validated else 'rejected'),
         validation_error=validation_error, status=status,
         error_reason=error_reason, retry_after_seconds=retry_after_seconds,
+        followup_provider=followup_provider,
     )
     session.add(call)
     session.flush()

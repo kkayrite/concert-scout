@@ -55,6 +55,9 @@ _ADDITIVE = {
         'schema_version': 'VARCHAR(60)',
         'validation_result': 'VARCHAR(60)',
     },
+    'provider_calls': {
+        'followup_provider': 'VARCHAR(60)',
+    },
 }
 
 
