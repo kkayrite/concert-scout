@@ -1,0 +1,60 @@
+%% AS-IS: ER-детализация контура «Claims & Evidence».
+%% Поля и типы — по фактическому research_models.py; пояснения — DATA_MODEL.md §3.
+%% Ключевое ограничение: evidence.quotation обязана содержаться в тексте
+%% загруженного SourceDocument (claims_service.add_concert_evidence);
+%% claim.kind=concert_history — не более одного основного claims на вид;
+%% противоречие ручному решению — отдельный claim «противоречивые сведения».
+erDiagram
+    institutions ||--o{ claims : ""
+    source_documents ||--o{ evidence : ""
+    claims ||--o{ claim_evidence : ""
+    evidence ||--o{ claim_evidence : ""
+    research_jobs ||--o{ claims : "app-level"
+    research_jobs ||--o{ evidence : "app-level"
+
+    claims {
+        int id PK
+        int institution_id FK
+        string kind
+        json value
+        string status
+        float confidence
+        datetime valid_at
+        datetime checked_at
+        string method
+        text comment
+        bool manually_confirmed
+        int job_id "app-level"
+        int call_id "app-level"
+        string provider
+        string model
+        string prompt_version
+        string schema_version
+        string validation_result
+    }
+    evidence {
+        int id PK
+        int document_id FK
+        string kind
+        text quotation
+        string image_url
+        text visual_description
+        datetime event_at
+        datetime published_at
+        datetime fetched_at
+        string extraction_method
+        string model
+        float confidence
+        text comment
+        int job_id "app-level"
+        int call_id "app-level"
+        string provider
+        string prompt_version
+        string schema_version
+        string validation_result
+    }
+    claim_evidence {
+        int claim_id PK
+        int evidence_id PK
+        string relation
+    }

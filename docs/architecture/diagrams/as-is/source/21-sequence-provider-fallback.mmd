@@ -1,0 +1,44 @@
+%% AS-IS: Sequence Diagram переключения провайдеров при исчерпании лимитов
+%% Основание: provider_router.py (_call), provider_state.py, research_runner.py (_park),
+%% provider_errors.py; тесты test_provider_fallback, test_quota_budget.
+%% Правила (в описании): FAILED НЕ наступает из-за ожидания; backoff с потолком
+%% retry_max + Retry-After; состояние переживает перезапуск.
+sequenceDiagram
+    participant R as Исполнитель
+    participant P as Роутер
+    participant PS as provider_state
+    participant CX as Codex
+    participant OP as OpenCode
+    participant SCH as Планировщик
+
+    R->>P: research(prompt)
+    P->>PS: is_available(codex)?
+    PS-->>P: да
+    P->>CX: вызов CLI
+    CX-->>P: QuotaExceeded
+    P->>PS: record_failure(quota)
+    P->>PS: is_available(opencode)?
+    PS-->>P: да
+    P->>OP: вызов CLI
+    alt лимит исчерпан и здесь
+        OP-->>P: QuotaExceeded ('*')
+        P->>PS: record_failure(quota)
+        P-->>R: AllProvidersUnavailable
+        R->>R: _park: WAITING_QUOTA
+        loop пока лимиты не восстановятся
+            SCH->>R: повторный захват
+            R->>P: research(prompt)
+            P-->>R: AllProvidersUnavailable
+            R->>R: _park: backoff
+        end
+        SCH->>R: готовность
+        R->>P: research(prompt)
+        P->>CX: вызов (доступен)
+        CX-->>P: успешный JSON
+        P->>PS: record_success
+        P-->>R: ResearchResponse
+    else успех через OpenCode
+        OP-->>P: успешный JSON
+        P->>PS: record_success
+        P-->>R: ResearchResponse
+    end

@@ -1,0 +1,75 @@
+%% AS-IS: ER-детализация контура «Исследовательские данные» (2/2): источники
+%% и оценки. Часть (1/2 — 10: кандидаты) — декомпозиция по требованию
+%% читаемости (кегль 9 pt). Поля и типы — по фактическому research_models.py;
+%% пояснения — DATA_MODEL.md §2. Ограничения: source_assessments PK =
+%% document_id (1:1); candidate_id/job_id в source_attempts — целые БЕЗ
+%% FK-ограничения (связь на уровне приложения); checksum — sha256.
+erDiagram
+    source_documents ||--|| source_assessments : "1:1"
+    source_documents ||--o{ source_attempts : ""
+    institution_candidates ||--o{ source_attempts : "app-level"
+    source_documents ||--o{ document_search_links : ""
+    raw_search_results ||--o{ document_search_links : ""
+    search_runs ||--o{ raw_search_results : "легаси"
+
+    source_documents {
+        int id PK
+        text url
+        text canonical_url
+        text title
+        string source_type
+        datetime published_at
+        datetime fetched_at
+        text text
+        json image_urls
+        string checksum "sha256"
+        string load_status
+        string analysis_status
+        string reliability
+    }
+    source_assessments {
+        int document_id PK
+        string availability
+        string loading
+        string extraction
+        string analysis
+        string credibility
+        string manual_review
+        datetime last_attempt
+        int attempt_count
+        text last_error
+        string error_code
+    }
+    source_attempts {
+        int id PK
+        int document_id FK
+        int candidate_id "app-level"
+        int job_id "app-level"
+        datetime attempted_at
+        string status
+        string error_code
+        text message
+    }
+    document_search_links {
+        int document_id PK
+        int result_id PK
+    }
+    raw_search_results {
+        int id PK
+        int run_id FK
+        string provider
+        text query
+        int position
+        text title
+        text url
+        text snippet
+        json provider_response
+        datetime fetched_at
+        string status
+    }
+    search_runs {
+        int id PK
+    }
+    institution_candidates {
+        int id PK
+    }

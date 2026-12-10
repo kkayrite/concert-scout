@@ -1,0 +1,53 @@
+%% AS-IS: ER-детализация контура «Очередь и контрольные точки».
+%% Поля и типы — по фактическому research_models.py; пояснения — DATA_MODEL.md §4.
+%% Ограничения: research_backlog UNIQUE (root_job_id, kind, dedupe_key);
+%% счётчики независимы: attempt_count — фактические попытки выполнения,
+%% technical_retries — бюджет технических повторов (max_attempts),
+%% quota_waits — ожидания квоты (без FAILED), provider_switches — смены.
+erDiagram
+    research_jobs ||--o{ research_backlog : "root_job_id"
+    research_jobs ||--o{ research_backlog : "parent_job_id"
+    research_jobs ||--o{ candidate_job_links : ""
+    institution_candidates ||--o{ candidate_job_links : ""
+    research_jobs ||--o{ provider_calls : ""
+    research_jobs ||--o{ result_provenance : ""
+
+    research_jobs {
+        int id PK
+        string provider
+        string model
+        text task
+        string requested_locality
+        string status "job_states"
+        string kind
+        int parent_job_id
+        int attempt_count
+        int technical_retries
+        int quota_waits
+        int provider_switches
+        datetime next_attempt_at
+        int total_discovered
+        int processed_count
+        datetime created_at
+        datetime updated_at
+        json result "чекпоинты"
+        text error
+    }
+    research_backlog {
+        int id PK
+        int root_job_id FK
+        int parent_job_id FK
+        string kind
+        int candidate_id FK
+        int institution_id FK
+        string dedupe_key "UNIQUE"
+        json payload
+        string status
+        datetime created_at
+        datetime processed_at
+        text last_error
+    }
+    candidate_job_links {
+        int candidate_id PK
+        int job_id PK
+    }

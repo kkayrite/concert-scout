@@ -1,0 +1,30 @@
+%% AS-IS: C4 Level 3 — обзорная схема компонентов (контуры).
+%% Детализация контуров: 04-queue, 05-providers, 06-validation, 07-data-config.
+%% Классы и линии — по легенде альбома (см. 01-c4-context).
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+
+    UI["Frontend (React SPA)"]:::verified
+    API["Контур API<br/>(main.py, settings_service)"]:::verified
+    QUEUE["Контур очереди и выполнения<br/>(research_runner, backlog, job_states)"]:::verified
+    PROVIDERS["Контур провайдеров<br/>(router, state, адаптеры, isolation)"]:::pending
+    VALID["Контур валидации и доказательств<br/>(source_verification, claims, merge)"]:::verified
+    MEMORY["Память и провенанс<br/>(research_context, provenance)"]:::pending
+    DATA["Контур данных<br/>(models, research_models, database)"]:::existing
+    CLI["Codex CLI / OpenCode CLI"]:::external
+    WEB["Веб-источники"]:::external
+
+    UI -->|"HTTP /api"| API
+    API -->|"задания"| QUEUE
+    QUEUE -->|"вызовы моделей"| PROVIDERS
+    PROVIDERS --> CLI
+    QUEUE -->|"загрузка и проверка"| VALID
+    VALID --> WEB
+    QUEUE --> MEMORY
+    PROVIDERS -->|"ProviderCall"| MEMORY
+    QUEUE --> DATA
+    VALID --> DATA
+    API --> DATA

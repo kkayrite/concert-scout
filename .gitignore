@@ -242,3 +242,12 @@ HELP.md
 !backend/tests/fixtures/**
 !frontend/public/
 !frontend/public/**
+
+# IDEAS.md и внутренняя документация — вне git по решению владельца
+IDEAS.md
+docs/architecture/internal/
+docs/architecture/TO_BE.md
+docs/architecture/diagrams/to-be/
+WORK_STATUS.md
+ATLAS_ACCEPTANCE_REPORT.md
+tools/atlas/mermaid-theme-tobe.json

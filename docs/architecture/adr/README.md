@@ -1,0 +1,20 @@
+# ADR — Architecture Decision Records
+
+Формат: Markdown, секции «Статус / Контекст / Решение / Последствия».
+Статус: `Принято` (реализовано в коде). ADR не переписываются: изменение
+решения — новый ADR со ссылкой на предыдущий.
+
+| № | Решение | Статус |
+|---|---|---|
+| [ADR-001](ADR-001-sqlite-single-store.md) | SQLite как единое персистентное хранилище | Принято |
+| [ADR-002](ADR-002-external-cli-providers.md) | Внешние CLI-провайдеры с внешней авторизацией | Принято |
+| [ADR-003](ADR-003-durable-queue-park-not-fail.md) | Персистентная очередь; парковка вместо FAILED при исчерпании ресурсов | Принято |
+| [ADR-004](ADR-004-batch-semantics.md) | MAX_RESEARCH_ITEMS — размер партии обработки, переполнение в backlog | Принято |
+| [ADR-005](ADR-005-independent-counters.md) | Независимые счётчики попыток, повторов, квоты и переключений | Принято |
+| [ADR-006](ADR-006-context-builder-structured-data.md) | Research Context Builder как подготовленные структурированные данные | Принято |
+| [ADR-007](ADR-007-provenance-for-model-results.md) | Провенанс каждого результата модели | Принято |
+| [ADR-008](ADR-008-conservative-identification.md) | Консервативная идентификация и обратимые слияния | Принято |
+| [ADR-009](ADR-009-wmi-detached-processes.md) | WMI-запуск изолированных дочерних процессов на Windows | Принято |
+| [ADR-010](ADR-010-timezone-aware-utc.md) | Timezone-aware UTC с наивным UTC в SQLite и нормализацией | Принято |
+| [ADR-011](ADR-011-env-config.md) | Конфигурация: .env из корня, приоритет окружения, валидация | Принято |
+| [ADR-012](ADR-012-frontend-relative-api.md) | Frontend: относительный /api через Vite proxy | Принято |

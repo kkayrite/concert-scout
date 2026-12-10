@@ -1,0 +1,52 @@
+%% AS-IS: Схема потоков данных (DFD, уровень 1)
+%% Основание: фактические модули app/ и API main.py; хранилища — таблицы SQLite.
+%% Состав таблиц D1–D7 и модулей P0–P6 — в описании и DATA_MODEL.md.
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+
+    OWNER["Владелец / методист"]:::external
+    CODEX["Codex / OpenCode CLI"]:::external
+    WEB["Веб-источники"]:::external
+
+    P1["P1 Приём заданий, очередь"]:::verified
+    P2["P2 Маршрутизация, провайдеры"]:::pending
+    P3["P3 Загрузка и верификация источников"]:::verified
+    P4["P4 Claims & Evidence, рейтинг"]:::verified
+    P5["P5 Ручная верификация, вложения"]:::verified
+    P6["P6 Реестр, интерфейс, экспорт"]:::verified
+    P0["P0 Конфигурация, настройки"]:::existing
+
+    D1[("D1 Очередь: jobs, backlog")]:::existing
+    D2[("D2 Реестр: institutions и др.")]:::existing
+    D3[("D3 Кандидаты, документы, claims")]:::existing
+    D4[("D4 Провайдеры, провенанс")]:::existing
+    D5[("D5 Настройки")]:::existing
+    D6[("D6 Вложения + uploads/")]:::existing
+    D7[("D7 Журналы logs/, run/")]:::existing
+
+    OWNER -->|"HTTP /api"| P1
+    OWNER -->|"решения, вложения"| P5
+    P1 -->|"задания, чекпоинты"| D1
+    P1 -->|"prompt + контекст"| P2
+    P0 -->|"режим, лимиты"| P2
+    P2 -->|"JSON-схема"| CODEX
+    CODEX -.->|"ответ модели"| P2
+    P2 -->|"ProviderCall"| D4
+    P2 -->|"валидированные результаты"| P3
+    P3 -->|"страницы (robots/SSRF)"| WEB
+    WEB -.->|"HTML-контент"| P3
+    P3 -->|"документы, задачи проверки"| D3
+    P3 -->|"карточки"| P4
+    P4 -->|"Claim, Evidence, score"| D2
+    P4 -->|"кандидаты, источники"| D3
+    P5 -->|"решения, вложения"| D6
+    P5 -->|"Claim (ручная проверка)"| D4
+    D2 --> P6
+    D3 --> P6
+    D4 -->|"статистика"| P6
+    P6 -->|"xlsx, статусы"| OWNER
+    P1 --> D7
+    P2 --> D7

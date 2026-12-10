@@ -1,0 +1,16 @@
+{
+  "name": "concert-scout-atlas-tools",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Инструменты генерации архитектурного альбома Concert Scout (mermaid-cli + puppeteer, локальный Chrome)",
+  "scripts": {
+    "build": "node generate.mjs"
+  },
+  "devDependencies": {
+    "@mermaid-js/mermaid-cli": "^11.0.0"
+  },
+  "dependencies": {
+    "pdf-lib": "^1.17.1"
+  }
+}

@@ -1,0 +1,40 @@
+%% AS-IS: Взаимодействие Codex / OpenCode / Provider Router / Research Context Builder
+%% Основание: provider_router.py (_call), provider_state.py, provider_errors.py,
+%% codex_provider.py, opencode_provider.py, isolation.py; тесты test_provider_fallback,
+%% test_quota_budget. Детали (cooldown, групповые лимиты, backoff) — в описании
+%% и provider_state/DATA_MODEL.md.
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef pending fill:#ffedd5,stroke:#c2410c,stroke-width:2px,stroke-dasharray:7 4,color:#7c2d12
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+    classDef risk fill:#fee2e2,stroke:#b91c1c,stroke-width:3.5px,color:#7f1d1d
+
+    JOB["Задание (execute_job/_discover)"]:::verified
+    RC["Research Context Builder<br/>(зацепки, не доказательства; приёмка)"]:::pending
+    RTR["ResearchProvider._call<br/>(живой перебор — приёмка)"]:::pending
+    SET["settings_service.effective()"]:::existing
+    PS["provider_state (SQLite):<br/>доступность, cooldown"]:::verified
+    CX["codex_provider:<br/>codex exec --sandbox read-only"]:::pending
+    OP["opencode_provider:<br/>opencode run, агент explore"]:::pending
+    CLS{"Классификация исхода"}:::verified
+    OKS["record_success"]:::verified
+    FAILQ["record_failure:<br/>quota / not_installed /<br/>invalid_output / error"]:::verified
+    NEXT["Следующий эндпоинт<br/>(provider_switches)"]:::verified
+    AUP["AllProvidersUnavailable<br/>(retry_after)"]:::verified
+    PARK["_park: WAITING_QUOTA /<br/>WAITING_PROVIDER, БЕЗ FAILED"]:::verified
+
+    JOB --> RC --> RTR
+    SET --> RTR
+    RTR -->|"selected_endpoints"| PS
+    RTR --> CX
+    RTR --> OP
+    CX --> CLS
+    OP --> CLS
+    CLS -->|"успех"| OKS
+    CLS -->|"исход неудачи"| FAILQ
+    FAILQ --> NEXT
+    NEXT -->|"все исчерпаны"| AUP --> PARK
+
+    RISK["Риск: формат сообщений лимитов<br/>зависит от версии CLI"]:::risk
+    RISK -.- CLS

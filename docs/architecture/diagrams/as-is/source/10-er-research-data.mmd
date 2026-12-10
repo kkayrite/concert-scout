@@ -1,0 +1,62 @@
+%% AS-IS: ER-детализация контура «Исследовательские данные» (1/2): кандидаты
+%% и их идентификация. Часть (2/2 — 10b: источники и оценки) — декомпозиция
+%% по требованию читаемости (кегль 9 pt). Поля и типы — по фактическому
+%% research_models.py; пояснения — DATA_MODEL.md §2.
+%% Ограничения: institution_candidates.legacy_id UNIQUE (карантин легаси);
+%% FK в SQLite не форсируются движком по умолчанию.
+erDiagram
+    institution_candidates ||--o{ candidate_documents : ""
+    candidate_documents ||--|| source_documents : "ссылка"
+    institution_candidates ||--o{ candidate_institutions : ""
+    institution_candidates ||--o{ candidate_job_links : ""
+    institution_candidates ||--o{ research_backlog : ""
+
+    institution_candidates {
+        int id PK
+        text name
+        json alternative_names
+        text category
+        text address
+        text locality
+        text website
+        float confidence
+        json possible_duplicates
+        string status
+        text rejection_reason
+        string processing_status
+        datetime processed_at
+        int source_job_id
+        datetime discovered_at
+        datetime researched_at
+        int legacy_id "UNIQUE"
+        json legacy_payload
+    }
+    candidate_documents {
+        int candidate_id PK
+        int document_id PK
+    }
+    candidate_institutions {
+        int candidate_id PK
+        int institution_id PK
+    }
+    candidate_job_links {
+        int candidate_id PK
+        int job_id PK
+    }
+    research_backlog {
+        int id PK
+        int root_job_id FK
+        int parent_job_id FK
+        string kind
+        int candidate_id FK
+        int institution_id FK
+        string dedupe_key "UNIQUE"
+        json payload
+        string status
+        datetime created_at
+        datetime processed_at
+        text last_error
+    }
+    source_documents {
+        int id PK
+    }

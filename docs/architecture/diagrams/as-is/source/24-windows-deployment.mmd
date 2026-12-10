@@ -1,0 +1,34 @@
+%% AS-IS: Развёртывание и управление процессами в Windows
+%% Основание: start.ps1, stop.ps1, BAT-точки входа, Create_Desktop_Shortcuts.ps1,
+%% ADR-009 (WMI-запуск); ручные проверки на тестовых портах 8010/5180.
+%% Детали проверок (Python/Node, venv, хеши зависимостей, WMI-дескрипторы,
+%% ротация логов 5 МБ) — в описании и ACCEPTANCE_REPORT.md.
+flowchart TB
+    classDef existing fill:#dbeafe,stroke:#1d4ed8,stroke-width:1px,color:#1e3a8a
+    classDef verified fill:#dcfce7,stroke:#15803d,stroke-width:2.5px,color:#14532d
+    classDef external fill:#e5e7eb,stroke:#4b5563,stroke-width:1px,stroke-dasharray:1 3,color:#1f2937
+    classDef risk fill:#fee2e2,stroke:#b91c1c,stroke-width:3.5px,color:#7f1d1d
+
+    BAT["Start_Concert_Scout.bat"]:::existing
+    START["start.ps1"]:::verified
+    CHECKS["Проверки: Python/Node, venv, хеши"]:::verified
+    DBCHK["БД: create_all + upgrade"]:::verified
+    RUNNING{"Уже запущено? (PID)"}:::verified
+    OPENBR["Открыть браузер без дублей"]:::existing
+    PORT{"Порт свободен?"}:::verified
+    PORTERR["ОШИБКА: порт занят — чужой процесс НЕ завершается"]:::risk
+    WMI["WMI Win32_Process.Create"]:::verified
+    READY["Ожидание готовности (/api/health)"]:::verified
+    BROWSER["Браузер: localhost:5173"]:::external
+    LOGS["Журналы logs/: ротация 5 МБ"]:::verified
+    STOP["Stop_Concert_Scout.bat → stop.ps1"]:::existing
+    STOPKILL["taskkill /T /F только своих деревьев"]:::verified
+    CI["Ограничение: без CI; проверено вручную"]:::risk
+
+    BAT --> START --> CHECKS --> DBCHK --> RUNNING
+    RUNNING -->|"да"| OPENBR
+    RUNNING -->|"нет"| PORT
+    PORT -->|"нет"| PORTERR
+    PORT -->|"да"| WMI --> READY --> BROWSER --> LOGS
+    LOGS -.-> STOP --> STOPKILL
+    CI -.- WMI

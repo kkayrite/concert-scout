@@ -1,0 +1,19 @@
+{
+  "theme": "base",
+  "themeVariables": {
+    "primaryColor": "#dbeafe",
+    "primaryBorderColor": "#1d4ed8",
+    "primaryTextColor": "#1e3a8a",
+    "lineColor": "#334155",
+    "secondaryColor": "#dcfce7",
+    "tertiaryColor": "#ffedd5",
+    "actorBkg": "#dbeafe",
+    "actorBorder": "#1d4ed8",
+    "actorTextColor": "#1e3a8a",
+    "signalColor": "#334155",
+    "signalTextColor": "#1f2937",
+    "noteBkgColor": "#f8fafc",
+    "noteBorderColor": "#94a3b8",
+    "fontSize": "16px"
+  }
+}
