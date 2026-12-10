@@ -88,7 +88,11 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
         if questions:
             # Составная задача закрывается доказательством только когда
             # ВСЕ её обязательные вопросы относятся к этому предмету.
-            return all(q.get('subject') == subject for q in questions)
+            return any(q.get('subject') == subject and not q.get('resolved')
+                       and not (subject == 'доступность источника' and
+                                any(marker in (q.get('text') or '').lower()
+                                    for marker in CONTENT_MARKERS))
+                       for q in questions)
         return _effective_subject(task) == subject
 
     found: dict[int, ManualReviewTask] = {}
@@ -98,7 +102,7 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
                     ManualReviewTask.candidate_id == candidate_id,
                     ManualReviewTask.status.in_(OPEN_TASK_STATES))).all():
             if _closable(task, 'идентификация'):
-                found[task.id] = task
+                found[task.id] = (task, 'идентификация', confirming_document_id)
     if canonical_url is not None:
         for task in session.scalars(
                 select(ManualReviewTask).where(
@@ -108,27 +112,35 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
                             SourceDocument.canonical_url == canonical_url)))
         ).all():
             if _closable(task, 'доступность источника'):
-                found[task.id] = task
+                found[task.id] = (task, 'доступность источника', task.document_id)
     if not found:
         return 0
     tasks = list(found.values())
     closed = 0
-    for task in tasks:
-        task.status = 'выполнено'
+    for task, subject, document_id in tasks:
         task.comment = f'{task.comment}; {comment}' if task.comment else comment
         task.updated_at = utcnow()
         if task.questions:
             questions = [dict(q) for q in task.questions]
             for question in questions:
-                question['resolved'] = True
-                question['resolved_at'] = utcnow().isoformat()
+                if (question.get('subject') == subject and not question.get('resolved')
+                    and not (subject == 'доступность источника' and
+                             any(marker in (question.get('text') or '').lower()
+                                 for marker in CONTENT_MARKERS))):
+                    question['resolved'] = True
+                    question['resolved_at'] = utcnow().isoformat()
+                    question['evidence_document_id'] = document_id
             task.questions = questions  # переприсваивание: мутация JSON не детектируется
-        session.add(ManualReviewAction(task_id=task.id, status='выполнено',
-                                       criterion='автоматическое закрытие',
-                                       comment=comment))
-        closed += 1
-    if closed:
-        session.flush()
+            if all(q.get('resolved') for q in questions):
+                task.status = 'выполнено'
+        else:
+            task.status = 'выполнено'
+        session.add(ManualReviewAction(task_id=task.id, status=task.status,
+                                       criterion='автоматическое закрытие' if task.status == 'выполнено' else 'автоматическая проверка',
+                                       comment=f'{comment} ({subject}, документ {document_id})'))
+        if task.status == 'выполнено':
+            closed += 1
+    session.flush()
     return closed
 
 def record_success(session, doc, candidate_id, job_id):

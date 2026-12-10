@@ -110,6 +110,7 @@ class Evidence(Base):
     document_id: Mapped[int] = mapped_column(ForeignKey('source_documents.id'))
     kind: Mapped[str] = mapped_column(String(60))
     quotation: Mapped[str | None] = mapped_column(Text)
+    page_number: Mapped[int | None] = mapped_column(Integer)
     image_url: Mapped[str | None] = mapped_column(Text)
     visual_description: Mapped[str | None] = mapped_column(Text)
     event_at: Mapped[datetime | None] = mapped_column(DateTime)

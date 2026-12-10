@@ -174,6 +174,8 @@ def _extract_pdf_text(data: bytes):
     from io import BytesIO
     from pypdf import PdfReader
     reader = PdfReader(BytesIO(data))
+    if len(reader.pages) > 200:
+        raise ValueError('PDF превышает лимит в 200 страниц')
     chunks = []
     for index, page in enumerate(reader.pages):
         try:

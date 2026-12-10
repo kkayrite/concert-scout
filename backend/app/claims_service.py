@@ -50,7 +50,15 @@ def add_concert_evidence(session, institution, doc, quotation, subject_anchor,
     evidence = session.scalar(select(Evidence).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(Claim,Claim.id==ClaimEvidence.claim_id).where(Claim.institution_id==institution.id, Evidence.quotation==quotation))
     if not evidence: evidence = session.scalar(select(Evidence).where(Evidence.document_id==doc.id, Evidence.quotation==quotation))
     if not evidence:
+        page_number = None
+        if doc.content_type == 'application/pdf':
+            pages = re.split(r'(?m)^\[стр\. (\d+)\] ', doc.text or '')
+            matches = [int(pages[i]) for i in range(1, len(pages), 2)
+                       if quotation in pages[i + 1]]
+            if len(matches) == 1:
+                page_number = matches[0]
         evidence=Evidence(document_id=doc.id, kind='текст', quotation=quotation,
+                          page_number=page_number,
                           extraction_method='проверка цитаты', confidence=1.0,
                           job_id=job_id, call_id=call.id if call else None,
                           provider=provider, model=model,

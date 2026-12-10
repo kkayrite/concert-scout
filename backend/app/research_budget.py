@@ -43,7 +43,24 @@ class BudgetExhausted(Exception):
         self.limit = limit
 
 
+def manual_context(session, task: str, locality: str) -> int:
+    """Persist a separate budget owner for a user-initiated external operation."""
+    from .research_models import ResearchJob
+    job = ResearchJob(provider='manual', task=task, requested_locality=locality,
+                      status='COMPLETED', kind='manual')
+    session.add(job)
+    session.flush()
+    return job.id
+
+
 def ensure_row(session, root_job_id: int) -> ResearchBudget:
+    if session.get_bind().dialect.name == 'sqlite':
+        from sqlalchemy.dialects.sqlite import insert
+        session.execute(insert(ResearchBudget).values(
+            root_job_id=root_job_id, provider_calls=0, document_loads=0,
+            event_calls=0, image_calls=0).on_conflict_do_nothing(
+                index_elements=['root_job_id']))
+        return session.query(ResearchBudget).filter_by(root_job_id=root_job_id).one()
     row = session.query(ResearchBudget).filter_by(root_job_id=root_job_id).one_or_none()
     if row is None:
         row = ResearchBudget(root_job_id=root_job_id)

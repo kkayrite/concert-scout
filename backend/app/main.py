@@ -343,7 +343,7 @@ def as_dict(x):
     for claim in db.scalars(select(Claim).where(Claim.institution_id==x.id)):
         evidence=[]
         for item,doc in db.execute(select(Evidence,SourceDocument).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(SourceDocument,SourceDocument.id==Evidence.document_id).where(ClaimEvidence.claim_id==claim.id)):
-            evidence.append({'quotation':item.quotation,'url':doc.url,
+            evidence.append({'quotation':item.quotation,'url':doc.url,'page_number':item.page_number,
                              'provenance':for_entity(db,'evidence',item.id)})
         claims.append({'kind':claim.kind,'status':claim.status,'evidence':evidence,
                        'provenance':for_entity(db,'claim',claim.id)})

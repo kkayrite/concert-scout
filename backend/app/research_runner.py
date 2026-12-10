@@ -364,17 +364,20 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
         # итерации внутри направления применяются к плановым направлениям.
         directions = [{'id': 0, 'locality': None, 'category': None,
                        'status': 'pending'}]
+        with SessionLocal.begin() as session:
+            _remember(session.get(ResearchJob, job_id), search_plan=directions,
+                      legacy_discovery=True)
         max_iter = 1
         stale_limit = 1
     else:
-        max_iter = int(settings.get('direction_max_iterations') or 3)
-        stale_limit = int(settings.get('direction_stale_iterations') or 2)
+        max_iter = 1 if result.get('legacy_discovery') else int(settings.get('direction_max_iterations') or 3)
+        stale_limit = 1 if result.get('legacy_discovery') else int(settings.get('direction_stale_iterations') or 2)
     for direction in directions:
         if direction.get('status') == 'done':
             continue
-        seen_names: set[str] = set()
-        iterations = 0
-        stale = 0
+        seen_names: set[str] = set(direction.get('seen_names') or [])
+        iterations = int(direction.get('iterations') or 0)
+        stale = int(direction.get('stale') or 0)
         reason = 'iterations_exhausted'
         limit_reached = False
         while iterations < max_iter:
@@ -412,6 +415,10 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
                     research_budget.release(s, root, 'provider_call')
                 raise
             iterations += 1
+            new_count = sum(1 for item in response.institutions
+                            if item.name not in seen_names)
+            seen_names.update(item.name for item in response.institutions)
+            stale = stale + 1 if new_count == 0 else 0
             with SessionLocal.begin() as session:
                 job = session.get(ResearchJob, job_id)
                 call = _capture(session, job_id, provider)
@@ -419,6 +426,7 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
                 immediate, deferred = import_research(session, job, response,
                                                       call=call, batch_size=batch)
                 discovered_total += len(response.institutions)
+                job.total_discovered = (job.total_discovered or 0) + len(response.institutions)
                 _note_provider(job, provider)
                 current = _result(job)
                 plan = current.get('search_plan') or []
@@ -430,13 +438,11 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
                     if d.get('id') == direction['id']:
                         d['iterations'] = iterations
                         d['last_call_id'] = call.id
+                        d['stale'] = stale
+                        d['seen_names'] = sorted(seen_names)
                 _remember(job, search_plan=new_plan, deferred=len(deferred),
                           discovery_call_id=call.id)
-            new_count = sum(1 for item in response.institutions
-                            if item.name not in seen_names)
-            seen_names.update(item.name for item in response.institutions)
             used += 1
-            stale = stale + 1 if new_count == 0 else 0
             for candidate_id in immediate:
                 identified, problems = await _process_candidate(job_id, candidate_id)
                 failures.extend(problems)
@@ -469,7 +475,6 @@ async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: i
         plan = current.get('search_plan') or []
         all_done = bool(plan) and all(d.get('status') == 'done' for d in plan)
         limit_reached = bool(current.get('research_limit_reached'))
-        job.total_discovered = discovered_total
         _remember(job, discovery_done=all_done,
                   discovery_volume_done=all_done and not limit_reached,
                   sample_completeness='не доказана')

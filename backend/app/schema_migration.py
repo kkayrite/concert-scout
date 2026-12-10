@@ -38,6 +38,7 @@ _ADDITIVE = {
         'source_job_id': 'INTEGER',
     },
     'evidence': {
+        'page_number': 'INTEGER',
         'job_id': 'INTEGER',
         'call_id': 'INTEGER',
         'provider': 'VARCHAR(60)',
