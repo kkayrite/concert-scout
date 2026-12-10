@@ -7,10 +7,21 @@
 загруженные документы учреждений. Сеть не используется. Результат — отдельная
 база, отчёт, ответ API реестра и Excel-файл в каталоге вывода.
 
-Удаление касается только строк Contact с принадлежностью «не установлено»
-и только тех значений, которые извлечены со страницы того же документа
-(source_url совпадает): ручные решения и контакты других страниц сохраняются.
-Копия удалённых строк сохраняется в removed-contacts.json для аудита.
+Принципы исправления (P1-02 шестой приёмки):
+
+- вручную подтверждённые контакты (confirmed_at заполнен) защищены
+  НЕЗАВИСИМО от значения поля affiliation — принадлежность «не установлено»
+  не является признаком автоматического создания;
+- исправляются только достоверно автоматические ошибки: неподтверждённый
+  контакт, значение которого присутствует в тексте страницы системы ЦБС
+  (филиальной страницы) и source_url которой совпадает;
+- неоднозначные записи (происхождение недостаточно) сохраняются и получают
+  задачу повторной ручной проверки; страницы вне области ЦБС не затрагиваются;
+- все решения по строкам (удалён/защищён/сохранён/вне области) архивируются
+  в removed-contacts.json с полной историей верификации (confirmed_at,
+  checked_at, affiliation) для восстановления статуса решения по отчёту.
+
+Повторный запуск идемпотентен: исходная база только читается (копируется).
 
 Запуск (из корня репозитория, venv с зависимостями backend):
     python tools/reprocess_live_contacts.py ^
@@ -61,10 +72,50 @@ def main():
     from app.research_models import (CandidateDocument, CandidateInstitution,
                                      InstitutionCandidate, ManualReviewTask,
                                      SourceDocument, ContactCandidate)
-    from app.source_verification import EMAIL_RE, PHONE_RE, extract_contacts
+    from app.source_verification import (BRANCH_MARKERS, EMAIL_RE, PHONE_RE,
+                                         extract_contacts)
 
     def sha256(path):
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    def _archive_record(contact, institution):
+        """Полная история строки контакта для аудита (включая статус ручного
+        решения: confirmed_at/checked_at/affiliation — P1-02 шестой приёмки)."""
+        return {'id': contact.id, 'institution_id': institution.id,
+                'institution': institution.name, 'phone': contact.phone,
+                'email': contact.email, 'affiliation': contact.affiliation,
+                'source_url': contact.source_url,
+                'confirmed_at': contact.confirmed_at.isoformat()
+                if contact.confirmed_at else None,
+                'checked_at': contact.checked_at.isoformat()
+                if contact.checked_at else None,
+                'status': None}
+
+    def _recheck_task(session, institution_id, doc, candidate_ids):
+        """Задача повторной ручной проверки для неоднозначной записи."""
+        candidate_id = candidate_ids[0] if candidate_ids else None
+        if candidate_id is None:
+            return False
+        exists = session.scalar(select(ManualReviewTask.id).where(
+            ManualReviewTask.document_id == doc.id,
+            ManualReviewTask.candidate_id == candidate_id,
+            ManualReviewTask.claim_subject == 'контакты',
+            ManualReviewTask.status.in_(['ожидает', 'отложено'])))
+        if exists:
+            return False
+        session.add(ManualReviewTask(
+            document_id=doc.id, candidate_id=candidate_id,
+            reason='Происхождение контакта автоматически не установлено '
+                   '(значение не найдено в тексте страницы-источника)',
+            question='Повторно проверьте: контакт относится к учреждению и '
+                     'актуален ли он?',
+            potential_value='Актуальные контакты учреждения',
+            claim_subject='контакты',
+            questions=[{'subject': 'контакты',
+                        'text': 'Повторно проверьте: контакт относится к '
+                                'учреждению и актуален ли он?',
+                        'resolved': False, 'resolved_at': None}]))
+        return True
 
     report = {'source_db': str(src), 'source_sha256': sha256(src),
               'copy_db': str(dst), 'removed_contacts': [],
@@ -74,10 +125,13 @@ def main():
         institutions = s.scalars(select(Institution).order_by(Institution.id)).all()
         removed_total = 0
         extracted_total = 0
+        protected_total = 0
+        ambiguous_total = 0
+        out_of_scope_total = 0
         # autoflush=False: повторные SELECT в той же транзакции видят уже
         # удалённые строки — ведём собственный учёт, чтобы не дублировать
         # записи отчёта и не вызывать повторное удаление.
-        deleted_ids: set[int] = set()
+        seen_ids: set[int] = set()
         for inst in institutions:
             candidate_ids = s.scalars(select(CandidateInstitution.candidate_id).where(
                 CandidateInstitution.institution_id == inst.id)).all()
@@ -90,28 +144,63 @@ def main():
                        SourceDocument.text.isnot(None))).scalars().all()
             docs = sorted({d.id: d for d in rows}.values(),
                           key=lambda d: d.id)
-            inst_report = {'documents': 0, 'removed_contacts': 0, 'created_candidates': 0}
+            inst_report = {'documents': 0, 'removed_contacts': 0,
+                           'created_candidates': 0, 'protected_manual': 0,
+                           'ambiguous_kept': 0, 'out_of_scope': 0}
             for doc in docs:
-                values = list(dict.fromkeys(
-                    EMAIL_RE.findall(doc.text or '') + PHONE_RE.findall(doc.text or '')))
-                # Удаляем только автоматически созданные строки текущего
-                # документа с теми самыми значениями (ручные решения целы).
-                stale = s.scalars(select(Contact).where(
+                inst_report['documents'] += 1
+                text = doc.text or ''
+                title = (doc.title or '').lower()
+                # Страница системы ЦБС/филиальная: здесь автоматическое
+                # присвоение контакта филиалу заведомо недостоверно (LIVE-01).
+                cbs_page = ('централизованная библиотечная система' in text.lower()
+                            or any(m in title for m in BRANCH_MARKERS))
+                values = set(dict.fromkeys(
+                    EMAIL_RE.findall(text) + PHONE_RE.findall(text)))
+                page_contacts = s.scalars(select(Contact).where(
                     Contact.institution_id == inst.id,
-                    Contact.affiliation == 'не установлено',
                     Contact.source_url == doc.url)).all()
-                for contact in stale:
-                    if contact.id in deleted_ids:
+                for contact in page_contacts:
+                    if contact.id in seen_ids:
                         continue
-                    if not values or contact.phone in values or contact.email in values:
-                        deleted_ids.add(contact.id)
-                        report['removed_contacts'].append({
-                            'id': contact.id, 'institution': inst.name,
-                            'phone': contact.phone, 'email': contact.email,
-                            'source_url': contact.source_url})
+                    seen_ids.add(contact.id)
+                    record = _archive_record(contact, inst)
+                    value = contact.phone or contact.email
+                    if contact.confirmed_at is not None:
+                        # Ручное решение защищено независимо от значения
+                        # принадлежности (P1-02): поле affiliation не является
+                        # признаком автоматического создания.
+                        record['status'] = 'защищён (ручное решение)'
+                        report['removed_contacts'].append(record)
+                        protected_total += 1
+                        inst_report['protected_manual'] += 1
+                    elif not cbs_page:
+                        # Вне области исправления: страница не относится к
+                        # системе ЦБС, автоматическое присвоение там не
+                        # является известной ошибкой — запись сохраняется.
+                        record['status'] = 'сохранён (вне области ЦБС)'
+                        report['removed_contacts'].append(record)
+                        out_of_scope_total += 1
+                        inst_report['out_of_scope'] += 1
+                    elif value in values:
+                        # Достоверно автоматическая ошибка: неподтверждённый
+                        # контакт, значение которого взято с этой страницы ЦБС.
+                        record['status'] = ('удалён (автоматически ошибочное '
+                                            'присвоение)')
+                        report['removed_contacts'].append(record)
                         s.delete(contact)
                         removed_total += 1
                         inst_report['removed_contacts'] += 1
+                    else:
+                        # Неоднозначно: происхождение недостаточно (значение не
+                        # найдено в тексте страницы) — запись сохраняется и
+                        # передаётся на повторную ручную проверку.
+                        record['status'] = ('сохранён (неоднозначно; создана '
+                                            'задача повторной проверки)')
+                        report['removed_contacts'].append(record)
+                        _recheck_task(s, inst.id, doc, candidate_ids)
+                        ambiguous_total += 1
+                        inst_report['ambiguous_kept'] += 1
             s.flush()
             for cid in candidate_ids:
                 candidate = s.get(InstitutionCandidate, cid)
@@ -124,6 +213,9 @@ def main():
             s.flush()
             report['extraction'][inst.name] = inst_report
         report['totals'] = {'removed_contacts': removed_total,
+                            'protected_manual': protected_total,
+                            'ambiguous_kept': ambiguous_total,
+                            'out_of_scope': out_of_scope_total,
                             'extracted_values_to_review': extracted_total}
 
     with SessionLocal() as s:
