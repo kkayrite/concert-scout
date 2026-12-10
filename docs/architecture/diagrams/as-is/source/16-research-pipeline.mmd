@@ -16,8 +16,10 @@ flowchart TB
     CLI["Codex CLI / OpenCode CLI"]:::external
     IMP["import_research: партия + backlog"]:::verified
     PROC["_process_candidate: загрузка источника"]:::verified
+    PDFR["маршрутизация типа: HTML / PDF (текстовый слой, [стр. N]) /<br/>изображение; PDF без слоя — ручная проверка"]:::verified
     IDENT{"identify_candidate: точное совпадение?"}:::verified
     CARD["Institution: карточка реестра"]:::verified
+    CONTACT["extract_contacts: кандидаты контактов<br/>с происхождением; подтверждение — вручную"]:::verified
     TASK["ManualReviewTask"]:::existing
     EVENTS["_research_events (overflow → backlog)"]:::pending
     CLAIMV["цитатная валидация: Claim + Evidence"]:::verified
@@ -26,9 +28,10 @@ flowchart TB
     REQ --> EXEC --> CTX --> CALL --> CLI
     CLI -.->|"ответ модели (недоверенный)"| CALL
     CALL --> IMP
-    IMP --> PROC --> IDENT
+    IMP --> PROC --> PDFR --> IDENT
     IDENT -->|"да"| CARD
     IDENT -->|"нет"| TASK
+    CARD --> CONTACT
     CARD --> EVENTS --> CLAIMV --> DONE
     TASK -->|"ручное решение"| CARD
     IMP -.->|"переполнение партии"| DONE

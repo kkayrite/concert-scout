@@ -84,20 +84,25 @@ def provider_status() -> dict:
         pending = list(session.scalars(select(ResearchJob).where(
             ResearchJob.status.in_(tuple(job_states.DISPATCHABLE))
         ).order_by(ResearchJob.next_attempt_at, ResearchJob.id)).all())
+        # Текущий исполнитель — только активный (незавершённый) вызов;
+        # завершённый вызов не является активной работой (дефект приёмки).
+        active_call = session.scalar(select(ProviderCall).where(
+            ProviderCall.finished_at.is_(None)).order_by(ProviderCall.id.desc()))
         last_call = session.scalar(select(ProviderCall).where(
             ProviderCall.status == 'success').order_by(ProviderCall.id.desc()))
         counts = {}
         for job in session.scalars(select(ResearchJob)).all():
             counts[job.status] = counts.get(job.status, 0) + 1
-    current = None
-    if last_call:
-        current = {
-            'provider': last_call.provider,
-            'model': last_call.model,
-            'job_id': last_call.job_id,
-            'finished_at': last_call.finished_at.isoformat() if last_call.finished_at else None,
-            'kind': last_call.kind,
+    def _call_view(call):
+        return {
+            'provider': call.provider,
+            'model': call.model,
+            'job_id': call.job_id,
+            'finished_at': call.finished_at.isoformat() if call.finished_at else None,
+            'kind': call.kind,
         }
+    current = _call_view(active_call) if active_call else None
+    last_completed = _call_view(last_call) if last_call else None
     reasons = [
         {'provider': row['provider'], 'model': row['model'],
          'reason': row['reason'], 'message': row['last_error'],
@@ -116,6 +121,15 @@ def provider_status() -> dict:
         },
         'cooldown_seconds': settings['cooldown_seconds'],
         'current_executor': current,
+        'last_completed_call': last_completed,
+        # Жёсткие серверные лимиты; query_limit — жёсткий лимит числа
+        # поисковых направлений задания. Внутренние вызовы веб-поиска
+        # внешних CLI сервером не контролируются (см. ADR-018).
+        'limits': {
+            'max_provider_calls_per_job': settings['max_provider_calls_per_job'],
+            'max_documents_per_job': settings['max_documents_per_job'],
+            'query_limit': 'направления поиска задания (жёсткий лимит)',
+        },
         'endpoints': endpoint_rows,
         'groups': [row for row in states if row['group']],
         'switch_reasons': reasons,
@@ -153,6 +167,8 @@ class ResearchProvider(LLMProvider):
         # error, retry_after, kind). Recorded for honest provider statistics;
         # a call may both fail on some endpoints and succeed on another.
         self.last_attempt_failures: list[dict] = []
+        self.fallback_reserve = None
+        self.last_attempt_started = False
 
     def _note_attempt_failure(self, endpoint: Endpoint, method: str, reason: str,
                               exc: BaseException, retry_after: float | None) -> None:
@@ -195,6 +211,7 @@ class ResearchProvider(LLMProvider):
         settings = settings_service.effective()
         endpoints = selected_endpoints(settings)
         self.last_attempt_failures = []
+        self.last_attempt_started = False
         if not endpoints:
             raise AllProvidersUnavailable('Нет включённых моделей для выбранного режима',
                                           'provider', settings['cooldown_seconds'])
@@ -219,6 +236,9 @@ class ResearchProvider(LLMProvider):
                 failures.append(f'{endpoint.provider}/{endpoint.model}: временно недоступен')
                 continue
             provider = self._provider(endpoint, settings['batch_size'])
+            if self.last_attempt_started and self.fallback_reserve:
+                self.fallback_reserve()
+            self.last_attempt_started = True
             try:
                 result = await getattr(provider, method)(*args)
             except QuotaExceeded as exc:

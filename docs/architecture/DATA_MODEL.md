@@ -51,6 +51,8 @@ erDiagram
         string source_url
         datetime checked_at
         bool is_primary
+        string affiliation "принадлежность: головная организация/филиал/не установлено"
+        datetime confirmed_at "nullable; заполняется ручной проверкой кандидата"
     }
     sources {
         int id PK
@@ -149,6 +151,8 @@ erDiagram
         string load_status "загружен / не загружен"
         string analysis_status
         string reliability
+        string content_type "фактический тип содержимого: text/html / application/pdf"
+        int page_count "nullable; число страниц PDF"
     }
     document_search_links {
         int document_id PKFK
@@ -269,12 +273,13 @@ erDiagram
         int technical_retries "технические повторы (бюджет max_attempts)"
         int quota_waits "переходы в ожидание квоты"
         int provider_switches "переключения провайдеров"
+        int query_limit "сохранённый лимит запросов поисковой сессии"
         datetime next_attempt_at
         int total_discovered
         int processed_count
         datetime created_at
         datetime updated_at
-        json result "контрольные точки: discovery_done, identified, events_done, deferred"
+        json result "контрольные точки: discovery_done, identified, events_done, deferred, search_plan (направления с чекпоинтами), discovery_volume_done, sample_completeness (всегда 'не доказана'), research_limit_reached"
         text error
     }
     research_backlog {
@@ -400,9 +405,32 @@ erDiagram
         text potential_value
         string priority "обычный/высокий"
         string status "ожидает/отложено/выполнено/окончательно недоступен"
+        string claim_subject "утверждение задачи: идентификация/доступность источника/состояние концерта/инструмент/контакты; автозакрытие claim-осведомлённое"
+        json questions "обязательные вопросы составной задачи: [{subject,text,resolved,resolved_at}]; автозакрытие только при resolved всех вопросов"
         datetime created_at
         datetime updated_at
         text comment
+    }
+    research_budget {
+        int id PK
+        int root_job_id FK "уникальный; дерево заданий"
+        int provider_calls "резервы вызовов провайдера"
+        int document_loads "резервы загрузок источников (включая вложенные)"
+        int event_calls "резервы вызовов исследования мероприятий"
+        int image_calls "резервы анализа изображений"
+        datetime updated_at
+    }
+    contact_candidates {
+        int id PK
+        int institution_id FK "nullable"
+        int candidate_id FK "nullable"
+        string phone "nullable"
+        string email "nullable"
+        string affiliation_hint "головная организация/филиал/NULL при конфликте маркеров"
+        string source_url "nullable"
+        string status "не подтверждён/подтверждён/опровергнут"
+        datetime created_at
+        datetime decided_at "nullable"
     }
     manual_review_actions {
         int id PK

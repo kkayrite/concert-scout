@@ -15,6 +15,45 @@ def find_subject_anchor(name, quotation):
             return root
     return None
 
+
+def add_music_event_evidence(session, institution, doc, quotation):
+    """Record an explicitly described past musical event, without inferring equipment."""
+    if doc.load_status != 'загружен' or not doc.text or quotation not in doc.text:
+        raise ValueError('Цитата отсутствует в источнике')
+    number = re.search(r'№\s*(\d+)', institution.name)
+    if not number: raise ValueError('Номер филиала не установлен')
+    branch_pattern=r'библиотек[а-яё]*\s*№\s*' + re.escape(number.group(1)) + r'\b'
+    if (len(quotation)>2000 or not re.search(branch_pattern, quotation, re.I)
+        or not re.search(branch_pattern, doc.title or '', re.I)):
+        raise ValueError('Филиал не установлен цитатой')
+    passage = normalized(quotation)
+    if normalized(institution.locality) not in passage:
+        raise ValueError('География не подтверждена')
+    if (not all(word in passage for word in ('музыкальн', 'номер', 'выступил'))
+        or not any(word in passage for word in ('отметил', 'состоял', 'прошл'))
+        or re.search(r'\bне\s+(?:выступил|состоял|прошл)', quotation, re.I)
+        or 'отмен' in passage):
+        raise ValueError('Музыкальное выступление не подтверждено цитатой')
+    claim = session.scalar(select(Claim).where(Claim.institution_id==institution.id,
+                                                Claim.kind=='music_event'))
+    if claim and claim.status != 'подтверждено':
+        raise ValueError('Существующее решение требует ручной проверки')
+    if not claim:
+        claim=Claim(institution_id=institution.id, kind='music_event', value={'exists':True},
+                    status='подтверждено', confidence=1.0, checked_at=utcnow(),
+                    method='проверка цитаты')
+        session.add(claim); session.flush()
+    evidence=session.scalar(select(Evidence).where(Evidence.document_id==doc.id,
+                                                   Evidence.quotation==quotation))
+    if not evidence:
+        evidence=Evidence(document_id=doc.id,kind='текст',quotation=quotation,
+                          extraction_method='проверка цитаты',confidence=1.0)
+        session.add(evidence); session.flush()
+    if not session.get(ClaimEvidence,(claim.id,evidence.id)):
+        session.add(ClaimEvidence(claim_id=claim.id,evidence_id=evidence.id,relation='подтверждает'))
+    session.flush()
+    return claim
+
 def add_concert_evidence(session, institution, doc, quotation, subject_anchor,
                          job_id: int | None = None, call: ProviderCall | None = None):
     if doc.load_status != 'загружен' or not doc.text or quotation not in doc.text:
@@ -50,7 +89,15 @@ def add_concert_evidence(session, institution, doc, quotation, subject_anchor,
     evidence = session.scalar(select(Evidence).join(ClaimEvidence,ClaimEvidence.evidence_id==Evidence.id).join(Claim,Claim.id==ClaimEvidence.claim_id).where(Claim.institution_id==institution.id, Evidence.quotation==quotation))
     if not evidence: evidence = session.scalar(select(Evidence).where(Evidence.document_id==doc.id, Evidence.quotation==quotation))
     if not evidence:
+        page_number = None
+        if doc.content_type == 'application/pdf':
+            pages = re.split(r'(?m)^\[стр\. (\d+)\] ', doc.text or '')
+            matches = [int(pages[i]) for i in range(1, len(pages), 2)
+                       if quotation in pages[i + 1]]
+            if len(matches) == 1:
+                page_number = matches[0]
         evidence=Evidence(document_id=doc.id, kind='текст', quotation=quotation,
+                          page_number=page_number,
                           extraction_method='проверка цитаты', confidence=1.0,
                           job_id=job_id, call_id=call.id if call else None,
                           provider=provider, model=model,

@@ -4,6 +4,7 @@
 %% длины/индексы/дефолты — DATA_MODEL.md §1.
 erDiagram
     institutions ||--o{ contacts : "1:M"
+    institutions ||--o{ contact_candidates : "1:M"
     institutions ||--o{ sources : "1:M"
     institutions ||--o{ instruments : "1:M"
 
@@ -20,6 +21,20 @@ erDiagram
         string source_url
         datetime checked_at
         bool is_primary
+        string affiliation "принадлежность"
+        datetime confirmed_at "nullable"
+    }
+    contact_candidates {
+        int id PK
+        int institution_id FK
+        int candidate_id FK
+        string phone
+        string email
+        string affiliation_hint "подсказка принадлежности"
+        string source_url
+        string status "не подтверждён/подтверждён/опровергнут"
+        datetime created_at
+        datetime decided_at
     }
     sources {
         int id PK

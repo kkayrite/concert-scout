@@ -1,0 +1,393 @@
+[
+  {
+    "attempt_id": 1,
+    "candidate_id": 1,
+    "candidate": "Центральная городская библиотека",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 2,
+    "candidate_id": 1,
+    "candidate": "Центральная городская библиотека",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=11",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=11",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=11",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=11",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=11",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 3,
+    "candidate_id": 2,
+    "candidate": "Библиотека №3",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 4,
+    "candidate_id": 2,
+    "candidate": "Библиотека №3",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=3",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=3",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=3",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=3",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=3",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 5,
+    "candidate_id": 3,
+    "candidate": "Библиотека № 4 «Центральная детская библиотека имени Бориса Заходера»",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 6,
+    "candidate_id": 3,
+    "candidate": "Библиотека № 4 «Центральная детская библиотека имени Бориса Заходера»",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=4",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=4",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=4",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=4",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=4",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 7,
+    "candidate_id": 4,
+    "candidate": "Библиотека № 5 «Библиотека семейного чтения и досуга им. С.Я. Маршака»",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 8,
+    "candidate_id": 5,
+    "candidate": "Библиотека №6",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 9,
+    "candidate_id": 5,
+    "candidate": "Библиотека №6",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=6",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=6",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=6",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=6",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=6",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 10,
+    "candidate_id": 6,
+    "candidate": "Библиотека №7",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 11,
+    "candidate_id": 7,
+    "candidate": "Библиотека №8",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 12,
+    "candidate_id": 7,
+    "candidate": "Библиотека №8",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=8",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=8",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=8",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=8",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=8",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 13,
+    "candidate_id": 8,
+    "candidate": "Библиотека №12",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 14,
+    "candidate_id": 8,
+    "candidate": "Библиотека №12",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=12",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=12",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=12",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=12",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=12",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 15,
+    "candidate_id": 9,
+    "candidate": "Библиотека №13",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 16,
+    "candidate_id": 9,
+    "candidate": "Библиотека №13",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=13",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=13",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=13",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=13",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filial.php?filial=13",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  },
+  {
+    "attempt_id": 17,
+    "candidate_id": 10,
+    "candidate": "Модельная библиотека №14",
+    "original_in_model_response": true,
+    "original_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "stored_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "normalized_url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "http_url_from_error": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+    "status": "HTTP 404",
+    "redirect_chain": "не сохранена",
+    "search_result": "не сохранён",
+    "visited_by_model": "не установлено",
+    "recheck": {
+      "chain": [
+        {
+          "url": "https://xn--80abaeoqbbrbgf8aea5a2a2z.xn--p1ai/filials.php",
+          "status": 404,
+          "location": null
+        }
+      ]
+    }
+  }
+]

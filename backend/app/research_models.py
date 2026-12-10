@@ -34,6 +34,9 @@ class SourceDocument(Base):
     load_status: Mapped[str] = mapped_column(String(50))
     analysis_status: Mapped[str] = mapped_column(String(50), default='ожидает анализа')
     reliability: Mapped[str] = mapped_column(String(50), default='не установлено')
+    # Фактический тип содержимого и маршрут обработки (HTML/PDF/изображение):
+    content_type: Mapped[str | None] = mapped_column(String(40))
+    page_count: Mapped[int | None] = mapped_column(Integer)
 
 class DocumentSearchLink(Base):
     __tablename__ = 'document_search_links'
@@ -107,6 +110,7 @@ class Evidence(Base):
     document_id: Mapped[int] = mapped_column(ForeignKey('source_documents.id'))
     kind: Mapped[str] = mapped_column(String(60))
     quotation: Mapped[str | None] = mapped_column(Text)
+    page_number: Mapped[int | None] = mapped_column(Integer)
     image_url: Mapped[str | None] = mapped_column(Text)
     visual_description: Mapped[str | None] = mapped_column(Text)
     event_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -136,6 +140,9 @@ class ResearchJob(Base):
     model: Mapped[str | None] = mapped_column(String(200))
     task: Mapped[str] = mapped_column(Text)
     requested_locality: Mapped[str] = mapped_column(String(160))
+    # Сохранённый лимит запросов поисковой сессии (SearchRequest.query_limit):
+    # сохраняется, включается в задание и проверяем в UI/API.
+    query_limit: Mapped[int | None] = mapped_column(Integer)
     # Canonical durable state; see app.job_states.
     status: Mapped[str] = mapped_column(String(60), default='QUEUED')
     kind: Mapped[str] = mapped_column(String(40), default='discovery')
@@ -196,6 +203,15 @@ class ManualReviewTask(Base):
     potential_value: Mapped[str] = mapped_column(Text)
     priority: Mapped[str] = mapped_column(String(30), default='обычный')
     status: Mapped[str] = mapped_column(String(40), default='ожидает')
+    # Утверждение, проверка которого constitui задачу ('идентификация',
+    # 'доступность источника', 'состояние концерта', 'инструмент', 'контакты').
+    # Автоматическое закрытие claim-осведомлённое: подтверждение одного
+    # утверждения не закрывает задачу о другом утверждении.
+    claim_subject: Mapped[str | None] = mapped_column(String(60))
+    # Составные задачи: список проверяемых утверждений
+    # [{'subject', 'text', 'resolved', 'resolved_at'}]. Автозакрытие
+    # возможно только когда resolved ВСЕХ обязательных вопросов.
+    questions: Mapped[object] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     comment: Mapped[str | None] = mapped_column(Text)
@@ -317,4 +333,46 @@ class AppSetting(Base):
     __tablename__ = 'app_settings'
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     value: Mapped[object] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ContactCandidate(Base):
+    """Контакт-кандидат: извлечён из источника, принадлежность НЕ подтверждена.
+
+    Разделение обнаружения и подтверждения: regex-извлечение находит телефон/
+    email в тексте документа, но не устанавливает, филиалу ли он принадлежит
+    или головной организации. Кандидат хранит источник и подсказку
+    принадлежности; в Contact запись создаётся только ручной проверкой.
+    """
+    __tablename__ = 'contact_candidates'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    institution_id: Mapped[int | None] = mapped_column(ForeignKey('institutions.id'))
+    candidate_id: Mapped[int | None] = mapped_column(ForeignKey('institution_candidates.id'))
+    phone: Mapped[str | None] = mapped_column(String(100))
+    email: Mapped[str | None] = mapped_column(String(250))
+    affiliation_hint: Mapped[str | None] = mapped_column(String(40))
+    source_url: Mapped[str | None] = mapped_column(String(1000))
+    status: Mapped[str] = mapped_column(String(30), default='не подтверждён')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class ResearchBudget(Base):
+    """Централизованный бюджет исследования на дерево заданий (root).
+
+    Атомарная проверка и резервирование перед каждой ограничиваемой
+    операцией (UPDATE ... WHERE counter < limit); счётчики хранятся в БД
+    и переживают перезапуск. Семантика: резерв ставится в начале операции;
+    неуспешная сетевая/разборная операция удерживает резерв (издержки
+    понесены); AllProvidersUnavailable (вызов не состоялся) освобождает
+    резерв; прерывание процесса оставляет резерв (консервативно);
+    отмена до начала операции резерва не создаёт.
+    """
+    __tablename__ = 'research_budget'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    root_job_id: Mapped[int] = mapped_column(ForeignKey('research_jobs.id'), unique=True)
+    provider_calls: Mapped[int] = mapped_column(Integer, default=0)
+    document_loads: Mapped[int] = mapped_column(Integer, default=0)
+    event_calls: Mapped[int] = mapped_column(Integer, default=0)
+    image_calls: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
