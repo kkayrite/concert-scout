@@ -78,6 +78,17 @@ def _resolve_database_url(url: str) -> str:
 DATABASE_URL = _resolve_database_url(
     _env_str("DATABASE_URL") or "sqlite:///" + (BASE_DIR / "concert_scout.db").as_posix())
 REQUEST_TIMEOUT = _env_float("REQUEST_TIMEOUT", 15)
+# Явно настраиваемый сетевой профиль приложения (ADR-025): trust_env
+# управляет чтением прокси/сертификатов из окружения и реестра Windows.
+# Диагностика третьей приёмки: при trust_env=True маршрут сбрасывается
+# (ConnectError WinError 10054), прямой запрос без этих настроек возвращает
+# HTTP 200. Профиль по умолчанию — прямой; включение чтения настроек
+# окружения и явный прокси — отдельное решение оператора
+# (CONCERT_SCOUT_HTTP_TRUST_ENV / CONCERT_SCOUT_FETCH_PROXY). Системные
+# сетевые настройки не изменяются; TLS-проверки и robots.txt не отключаются.
+HTTP_TRUST_ENV = _env_str("CONCERT_SCOUT_HTTP_TRUST_ENV", "false").lower() in ("1", "true", "yes")
+FETCH_PROXY = _env_str("CONCERT_SCOUT_FETCH_PROXY") or None
+FETCH_TIMEOUT = _env_float("CONCERT_SCOUT_FETCH_TIMEOUT", REQUEST_TIMEOUT)
 USER_AGENT = _env_str("USER_AGENT", "ConcertScout/0.1 (local research tool)")
 
 # Origins allowed to call the API directly. The Vite dev server proxies /api

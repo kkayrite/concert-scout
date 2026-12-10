@@ -14,10 +14,15 @@ from .timeutil import utcnow
 PROVIDER_MODES = ('auto', 'codex', 'opencode')
 
 DEFAULTS = {
-    # Жёсткие серверные лимиты (не рекомендации для модели): вызовы провайдера
-    # на дерево заданий и загружаемые источники на дерево заданий.
+    # Жёсткие серверные лимиты (не рекомендации для модели): вызовы провайдера,
+    # загружаемые источники, вызовы мероприятий и изображений на дерево заданий.
     'max_provider_calls_per_job': 30,
     'max_documents_per_job': 40,
+    'max_event_calls_per_job': 50,
+    'max_image_calls_per_job': 20,
+    # Итерации внутри направления исследования и порог «нет новых результатов».
+    'direction_max_iterations': 3,
+    'direction_stale_iterations': 2,
     'provider_mode': 'auto',
     'batch_size': 10,
     'max_parallel_jobs': 1,

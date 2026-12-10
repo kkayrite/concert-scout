@@ -34,6 +34,9 @@ class SourceDocument(Base):
     load_status: Mapped[str] = mapped_column(String(50))
     analysis_status: Mapped[str] = mapped_column(String(50), default='ожидает анализа')
     reliability: Mapped[str] = mapped_column(String(50), default='не установлено')
+    # Фактический тип содержимого и маршрут обработки (HTML/PDF/изображение):
+    content_type: Mapped[str | None] = mapped_column(String(40))
+    page_count: Mapped[int | None] = mapped_column(Integer)
 
 class DocumentSearchLink(Base):
     __tablename__ = 'document_search_links'
@@ -204,6 +207,10 @@ class ManualReviewTask(Base):
     # Автоматическое закрытие claim-осведомлённое: подтверждение одного
     # утверждения не закрывает задачу о другом утверждении.
     claim_subject: Mapped[str | None] = mapped_column(String(60))
+    # Составные задачи: список проверяемых утверждений
+    # [{'subject', 'text', 'resolved', 'resolved_at'}]. Автозакрытие
+    # возможно только когда resolved ВСЕХ обязательных вопросов.
+    questions: Mapped[object] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     comment: Mapped[str | None] = mapped_column(Text)
@@ -347,3 +354,24 @@ class ContactCandidate(Base):
     status: Mapped[str] = mapped_column(String(30), default='не подтверждён')
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class ResearchBudget(Base):
+    """Централизованный бюджет исследования на дерево заданий (root).
+
+    Атомарная проверка и резервирование перед каждой ограничиваемой
+    операцией (UPDATE ... WHERE counter < limit); счётчики хранятся в БД
+    и переживают перезапуск. Семантика: резерв ставится в начале операции;
+    неуспешная сетевая/разборная операция удерживает резерв (издержки
+    понесены); AllProvidersUnavailable (вызов не состоялся) освобождает
+    резерв; прерывание процесса оставляет резерв (консервативно);
+    отмена до начала операции резерва не создаёт.
+    """
+    __tablename__ = 'research_budget'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    root_job_id: Mapped[int] = mapped_column(ForeignKey('research_jobs.id'), unique=True)
+    provider_calls: Mapped[int] = mapped_column(Integer, default=0)
+    document_loads: Mapped[int] = mapped_column(Integer, default=0)
+    event_calls: Mapped[int] = mapped_column(Integer, default=0)
+    image_calls: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

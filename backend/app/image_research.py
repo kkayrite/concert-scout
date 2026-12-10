@@ -4,11 +4,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 import httpx
-from . import provenance
+from . import provenance, research_budget
 from .database import SessionLocal
 from .research_models import (CandidateDocument, Evidence, ManualReviewTask,
-                              SourceDocument)
+                              ResearchJob, SourceDocument)
 from .source_verification import public_url, USER_AGENT
+from .provider_errors import AllProvidersUnavailable, ProviderUnavailable
 from .provider_router import ResearchProvider
 from sqlalchemy import select
 
@@ -36,10 +37,26 @@ async def analyze_source_image(document_id: int, image_url: str, workdir: Path,
             async for chunk in response.aiter_bytes():
                 data.extend(chunk)
                 if len(data)>5_000_000: raise ValueError('Изображение превышает 5 МБ')
+    # Централизованный бюджет: анализ изображений резервируется через единый
+    # механизм (ADR-021); при недоступности провайдера резерв освобождается.
+    root = None
+    if job_id:
+        with SessionLocal() as db:
+            j = db.get(ResearchJob, job_id)
+            root = (j.parent_job_id or j.id) if j else None
+    if root:
+        with SessionLocal.begin() as db:
+            research_budget.reserve(db, root, 'image_call')
     with tempfile.TemporaryDirectory(prefix='concert-scout-image-') as tmp:
         path=Path(tmp)/('image'+suffix); path.write_bytes(data)
         provider=ResearchProvider(workdir)
-        result=await provider.analyze_image(path)
+        try:
+            result=await provider.analyze_image(path)
+        except (ProviderUnavailable, AllProvidersUnavailable):
+            if root:
+                with SessionLocal.begin() as db:
+                    research_budget.release(db, root, 'image_call')
+            raise
         method='OpenCode CLI' if provider.last_provider=='opencode' else 'Codex CLI'
     with SessionLocal.begin() as db:
         call = provenance.create_call(
@@ -61,7 +78,9 @@ async def analyze_source_image(document_id: int, image_url: str, workdir: Path,
         provenance.record_result(db, call, 'image_evidence', evidence.id, job_id=job_id)
         existing=db.scalar(select(ManualReviewTask).where(ManualReviewTask.document_id==document_id,ManualReviewTask.candidate_id==candidate_id,ManualReviewTask.status.in_(['ожидает','отложено'])))
         if not existing:
+            q_text='Проверьте фотографию и видимые признаки; принадлежность и доступность инструмента уточняются отдельно.'
             db.add(ManualReviewTask(document_id=document_id,candidate_id=candidate_id,reason='Визуальный анализ требует подтверждения',
-                question='Проверьте фотографию и видимые признаки; принадлежность и доступность инструмента уточняются отдельно.',potential_value='Возможные сведения о помещении или инструменте',priority='высокий' if result.instrument in ('рояль','пианино') else 'обычный',
-                claim_subject='инструмент'))
+                question=q_text,potential_value='Возможные сведения о помещении или инструменте',priority='высокий' if result.instrument in ('рояль','пианино') else 'обычный',
+                claim_subject='инструмент',
+                questions=[{'subject':'инструмент','text':q_text,'resolved':False,'resolved_at':None}]))
         return {'evidence_id':evidence.id,'result':result.model_dump()}

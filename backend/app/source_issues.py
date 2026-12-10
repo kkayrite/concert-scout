@@ -30,27 +30,40 @@ AVAILABILITY_MARKERS = ('откройте источник', 'robots', 'captcha'
 CONTENT_MARKERS = ('учреждени', 'содержит', 'подтвержд', 'относится ли')
 
 
+SUBJECT_MARKERS = (
+    ('идентификация', IDENTITY_MARKERS),
+    ('инструмент', INSTRUMENT_MARKERS),
+    ('состояние концерта', CONCERT_MARKERS),
+    ('доступность источника', AVAILABILITY_MARKERS),
+)
+
+
+def _subjects(text: str) -> set[str]:
+    found = set()
+    for subject, markers in SUBJECT_MARKERS:
+        if any(marker in text for marker in markers):
+            found.add(subject)
+    return found
+
+
 def _effective_subject(task) -> str | None:
-    """Subject of the task: explicit claim_subject, else derived from the
-    question first (the posed question defines the subject), then the reason.
-    Tasks without an unambiguously established subject return None and are
-    never closed automatically."""
-    if task.claim_subject:
-        return task.claim_subject
-    for text in ((task.question or '').lower(), (task.reason or '').lower()):
-        if not text:
-            continue
-        if any(marker in text for marker in IDENTITY_MARKERS):
-            return 'идентификация'
-        if any(marker in text for marker in INSTRUMENT_MARKERS):
-            return 'инструмент'
-        if any(marker in text for marker in CONCERT_MARKERS):
-            return 'состояние концерта'
-        if any(marker in text for marker in AVAILABILITY_MARKERS):
-            if any(marker in text for marker in CONTENT_MARKERS):
-                return None
-            return 'доступность источника'
-    return None
+    """Subject of the task. The POSED QUESTION defines the subject; an
+    explicit claim_subject is used only when the question carries no
+    recognisable subject. Composite questions (two or more subjects, e.g.
+    «Это то же учреждение и есть ли там пианино?») and ambiguous tasks
+    return None: such tasks are NEVER closed automatically — confirmation
+    of one claim must not resolve the other."""
+    question_subjects = _subjects((task.question or '').lower())
+    if question_subjects:
+        if len(question_subjects) > 1:
+            return None  # составной вопрос: автозакрытие запрещено
+        return next(iter(question_subjects))
+    reason_subjects = _subjects((task.reason or '').lower())
+    if reason_subjects:
+        if len(reason_subjects) > 1:
+            return None
+        return next(iter(reason_subjects))
+    return task.claim_subject
 
 
 def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
@@ -70,13 +83,21 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
     closed, and every closure is recorded as history (ManualReviewAction).
     Returns the number of closed tasks.
     """
+    def _closable(task, subject: str) -> bool:
+        questions = task.questions or []
+        if questions:
+            # Составная задача закрывается доказательством только когда
+            # ВСЕ её обязательные вопросы относятся к этому предмету.
+            return all(q.get('subject') == subject for q in questions)
+        return _effective_subject(task) == subject
+
     found: dict[int, ManualReviewTask] = {}
     if candidate_id is not None:
         for task in session.scalars(
                 select(ManualReviewTask).where(
                     ManualReviewTask.candidate_id == candidate_id,
                     ManualReviewTask.status.in_(OPEN_TASK_STATES))).all():
-            if _effective_subject(task) == 'идентификация':
+            if _closable(task, 'идентификация'):
                 found[task.id] = task
     if canonical_url is not None:
         for task in session.scalars(
@@ -86,7 +107,7 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
                         select(SourceDocument.id).where(
                             SourceDocument.canonical_url == canonical_url)))
         ).all():
-            if _effective_subject(task) == 'доступность источника':
+            if _closable(task, 'доступность источника'):
                 found[task.id] = task
     if not found:
         return 0
@@ -96,6 +117,12 @@ def auto_close_tasks(session, *, candidate_id=None, canonical_url=None,
         task.status = 'выполнено'
         task.comment = f'{task.comment}; {comment}' if task.comment else comment
         task.updated_at = utcnow()
+        if task.questions:
+            questions = [dict(q) for q in task.questions]
+            for question in questions:
+                question['resolved'] = True
+                question['resolved_at'] = utcnow().isoformat()
+            task.questions = questions  # переприсваивание: мутация JSON не детектируется
         session.add(ManualReviewAction(task_id=task.id, status='выполнено',
                                        criterion='автоматическое закрытие',
                                        comment=comment))
@@ -139,10 +166,14 @@ def record_failure(session, candidate_id, job_id, url, exc, phase='загруз�
     session.add(SourceAttempt(document_id=doc.id,candidate_id=candidate_id,job_id=job_id,status='ошибка',error_code=code,message=message))
     task=session.scalar(select(ManualReviewTask).where(ManualReviewTask.document_id==doc.id,ManualReviewTask.candidate_id==candidate_id,ManualReviewTask.status.in_(['ожидает','отложено'])))
     if not task:
+        q_text=('Откройте публикацию и проверьте, состоялся ли концерт именно в этом учреждении.' if phase=='анализ' else 'Откройте источник и проверьте, относится ли он к учреждению и содержит ли полезные подтверждённые сведения.')
+        subject=('состояние концерта' if phase=='анализ' else 'доступность источника')
         session.add(ManualReviewTask(document_id=doc.id,candidate_id=candidate_id,reason=message,
-            question=('Откройте публикацию и проверьте, состоялся ли концерт именно в этом учреждении.' if phase=='анализ' else 'Откройте источник и проверьте, относится ли он к учреждению и содержит ли полезные подтверждённые сведения.'),
+            question=q_text,
             potential_value=('Возможно подтверждение концертной деятельности' if phase=='анализ' else 'Не установлена; проверить связь с учреждением'),priority=('высокий' if phase=='анализ' else 'обычный'),
-            claim_subject=('состояние концерта' if phase=='анализ' else 'доступность источника')))
+            claim_subject=subject,
+            questions=[{'subject': subject, 'text': q_text,
+                        'resolved': False, 'resolved_at': None}]))
     session.flush()
 
 def backfill_failures(session):

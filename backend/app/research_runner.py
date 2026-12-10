@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
-from . import backlog, job_states, provenance, research_context, settings_service
+from . import backlog, job_states, provenance, research_budget, research_context, settings_service
 from .claims_service import add_concert_evidence, find_subject_anchor
 from .database import SessionLocal
 from .models import Institution
@@ -134,9 +134,7 @@ async def _process_candidate(job_id: int, candidate_id: int) -> tuple[list[tuple
         candidate = session.get(InstitutionCandidate, candidate_id)
         if not candidate:
             return [], [f'кандидат {candidate_id} не найден']
-        if not _documents_budget_left(session, job_id):
-            return [], ['Жёсткий лимит загружаемых источников для задания исчерпан: '
-                        'загрузка пропущена, кандидат останется в очереди']
+        root = _root_id_of(session, job_id)
         locality = session.get(ResearchJob, job_id).requested_locality
         name = candidate.name
         urls = list(dict.fromkeys(session.scalars(
@@ -146,6 +144,15 @@ async def _process_candidate(job_id: int, candidate_id: int) -> tuple[list[tuple
     identified: list[tuple] = []
     failures: list[str] = []
     for url in urls:
+        # Централизованный бюджет: резерв на КАЖДЫЙ загружаемый источник
+        # (включая вложенные ссылки), атомарная проверка и резервирование.
+        try:
+            with SessionLocal.begin() as session:
+                research_budget.reserve(session, root, 'document_load')
+        except research_budget.BudgetExhausted as exc:
+            failures.append(f'{url}: {exc}; загрузка пропущена, кандидат '
+                            'останется в очереди')
+            break
         try:
             await asyncio.sleep(1)
             content = await load_document(url)
@@ -161,6 +168,8 @@ async def _process_candidate(job_id: int, candidate_id: int) -> tuple[list[tuple
             if not institution and candidate_name:
                 for link in matching_catalog_links(content, candidate_name):
                     try:
+                        with SessionLocal.begin() as session:
+                            research_budget.reserve(session, root, 'document_load')
                         await asyncio.sleep(1)
                         linked = await load_document(link)
                         with SessionLocal.begin() as session:
@@ -202,6 +211,11 @@ async def _process_event(job_id: int, payload: dict, institution_id: int,
     quotation = payload.get('quotation') or ''
     anchor = payload.get('subject_anchor') or ''
     url = payload.get('url') or ''
+    # Централизованный бюджет: загрузка источника мероприятия проходит
+    # через тот же механизм резервирования, что и загрузка кандидатов.
+    with SessionLocal.begin() as session:
+        research_budget.reserve(session, _root_id_of(session, job_id),
+                                'document_load')
     await asyncio.sleep(1)
     content = await load_document(url)
     with SessionLocal.begin() as session:
@@ -293,29 +307,6 @@ def _root_job_ids(session, root: int) -> list[int]:
     return ids
 
 
-def _calls_budget_left(session, root: int) -> bool:
-    """Жёсткий серверный лимит: количество вызовов провайдера на дерево
-    заданий (discovery + продолжения). Ограничение контролируемо сервером."""
-    limit = int(settings_service.effective().get('max_provider_calls_per_job') or 0)
-    if limit <= 0:
-        return True
-    used = len(session.scalars(select(ProviderCall).where(
-        ProviderCall.job_id.in_(_root_job_ids(session, root)))).all())
-    return used < limit
-
-
-def _documents_budget_left(session, job_id: int) -> bool:
-    """Жёсткий серверный лимит: количество загружаемых источников на дерево
-    заданий (по журналу попыток загрузки)."""
-    limit = int(settings_service.effective().get('max_documents_per_job') or 0)
-    if limit <= 0:
-        return True
-    used = len(session.scalars(select(SourceAttempt).where(
-        SourceAttempt.job_id.in_(_root_job_ids(session, _root_id_of(session, job_id)))
-    )).all())
-    return used < limit
-
-
 def _root_id_of(session, job_id: int) -> int:
     job = session.get(ResearchJob, job_id)
     return _root_id(job) if job else job_id
@@ -346,72 +337,141 @@ def _mark_direction_done(session, job_id: int, direction_id: int) -> None:
     _remember(job, search_plan=plan)
 
 
+_DIRECTION_FORMULATIONS = (
+    '',
+    ' Альтернативные формулировки запроса: синонимы, официальное название, '
+    'сайт учреждения.',
+    ' Иные источники: каталоги и агрегаторы, официальные страницы и '
+    'соцсети учреждения.',
+)
+
+
 async def _discover(provider: ResearchProvider, job_id: int, root: int, batch: int,
                     result: dict, failures: list[str]) -> int:
-    """Управляемое продолжение discovery: план направлений (география ×
-    категории), чекпоинт на каждое направление, жёсткий бюджет вызовов.
-    Неполный ответ модели не считается завершённым discovery: выполняются
-    все направления плана; завершение объёма отличается от доказанной
-    полноты выборки (sample_completeness всегда 'не доказана')."""
+    """Управляемое продолжение discovery (ADR-022): план направлений с
+    независимым состоянием и чекпоинтами; итерации внутри направления
+    (альтернативные формулировки, ранее обнаруженные результаты);
+    централизованный бюджет вызовов; критерии остановки: итерации,
+    «нет новых результатов», исчерпание бюджета, отмена, недоступность
+    провайдера. Признак полного завершения discovery ставится только
+    когда все направления плана закрыты; полнота выборки не заявляется."""
     used = 0
     discovered_total = 0
+    settings = settings_service.effective()
     directions = list(result.get('search_plan') or [])
     if not directions:
+        # Legacy-путь без плана: один вызов на задание (поведение сохранено);
+        # итерации внутри направления применяются к плановым направлениям.
         directions = [{'id': 0, 'locality': None, 'category': None,
                        'status': 'pending'}]
+        max_iter = 1
+        stale_limit = 1
+    else:
+        max_iter = int(settings.get('direction_max_iterations') or 3)
+        stale_limit = int(settings.get('direction_stale_iterations') or 2)
     for direction in directions:
         if direction.get('status') == 'done':
             continue
-        with SessionLocal() as session:
-            if not _calls_budget_left(session, root):
+        seen_names: set[str] = set()
+        iterations = 0
+        stale = 0
+        reason = 'iterations_exhausted'
+        limit_reached = False
+        while iterations < max_iter:
+            with SessionLocal() as session:
+                job_row = session.get(ResearchJob, job_id)
+                if job_row.status == job_states.CANCELLED:
+                    reason = 'cancelled'
+                    break
+                task = job_row.task
+                context = research_context.build_research_context(session, job_row)
+                known = _known_names(session, root)
+            scope = ''
+            if direction.get('locality'):
+                scope = (f' Направление поиска {direction["id"] + 1}: населённый пункт '
+                         f'{direction["locality"]}, категория {direction["category"]}.')
+            known_line = (' Ранее обнаружены (не повторяй и не перепроверяй): '
+                          + ', '.join(known)) if known else ''
+            prompt = research_context.compose_prompt(
+                task + scope + _DIRECTION_FORMULATIONS[min(iterations, 2)] + known_line,
+                context)
+            try:
+                with SessionLocal.begin() as s:
+                    research_budget.reserve(s, root, 'provider_call')
+            except research_budget.BudgetExhausted:
                 with SessionLocal.begin() as s:
                     _remember(s.get(ResearchJob, job_id),
                               research_limit_reached=True)
+                reason = 'budget_exhausted'
+                limit_reached = True
                 break
-            job = session.get(ResearchJob, job_id)
-            task = job.task
-            # Shared research memory: give the agent the relevant prior results
-            # (bounded, scoped to the locality) so it neither repeats nor loses them.
-            context = research_context.build_research_context(session, job)
-            known = _known_names(session, root)
-        scope = ''
-        if direction.get('locality'):
-            scope = (f' Направление поиска {direction["id"] + 1}: населённый пункт '
-                     f'{direction["locality"]}, категория {direction["category"]}.')
-        known_line = (' Ранее обнаружены (не повторяй и не перепроверяй): '
-                      + ', '.join(known)) if known else ''
-        prompt = research_context.compose_prompt(task + scope + known_line, context)
-        response = await provider.research(prompt)
-        with SessionLocal.begin() as session:
-            job = session.get(ResearchJob, job_id)
-            call = _capture(session, job_id, provider)
-            _record_failed_calls(session, job_id, provider)
-            immediate, deferred = import_research(session, job, response, call=call,
-                                                  batch_size=batch)
-            _mark_direction_done(session, job_id, direction['id'])
-            _remember(job, discovery_done=True, deferred=len(deferred),
-                      discovery_call_id=call.id)
-            _note_provider(job, provider)
-        discovered_total += len(response.institutions)
-        used += 1
-        for candidate_id in immediate:
-            identified, problems = await _process_candidate(job_id, candidate_id)
-            failures.extend(problems)
+            try:
+                response = await provider.research(prompt)
+            except AllProvidersUnavailable:
+                with SessionLocal.begin() as s:
+                    research_budget.release(s, root, 'provider_call')
+                raise
+            iterations += 1
             with SessionLocal.begin() as session:
                 job = session.get(ResearchJob, job_id)
+                call = _capture(session, job_id, provider)
+                _record_failed_calls(session, job_id, provider)
+                immediate, deferred = import_research(session, job, response,
+                                                      call=call, batch_size=batch)
+                discovered_total += len(response.institutions)
+                _note_provider(job, provider)
                 current = _result(job)
-                for institution_id, name, locality, cid in identified:
-                    current = _add_identified(current, institution_id, name, locality, cid)
-                _remember(job, identified=current.get('identified', []))
-                job.processed_count = (job.processed_count or 0) + 1
+                plan = current.get('search_plan') or []
+                # Копии записей: мутация JSON-колонки in-place не детектируется
+                # SQLAlchemy (старое и новое значение равны) — переприсваиваем
+                # новую структуру, иначе изменение не попадёт в транзакцию.
+                new_plan = [dict(d) for d in plan]
+                for d in new_plan:
+                    if d.get('id') == direction['id']:
+                        d['iterations'] = iterations
+                        d['last_call_id'] = call.id
+                _remember(job, search_plan=new_plan, deferred=len(deferred),
+                          discovery_call_id=call.id)
+            new_count = sum(1 for item in response.institutions
+                            if item.name not in seen_names)
+            seen_names.update(item.name for item in response.institutions)
             used += 1
+            stale = stale + 1 if new_count == 0 else 0
+            for candidate_id in immediate:
+                identified, problems = await _process_candidate(job_id, candidate_id)
+                failures.extend(problems)
+                with SessionLocal.begin() as session:
+                    job = session.get(ResearchJob, job_id)
+                    current = _result(job)
+                    for institution_id, name, locality, cid in identified:
+                        current = _add_identified(current, institution_id, name,
+                                                 locality, cid)
+                    _remember(job, identified=current.get('identified', []))
+                    job.processed_count = (job.processed_count or 0) + 1
+                used += 1
+            if stale >= stale_limit:
+                reason = 'stale_no_new_results'
+                break
+        with SessionLocal.begin() as session:
+            job = session.get(ResearchJob, job_id)
+            current = _result(job)
+            plan = current.get('search_plan') or []
+            new_plan = [dict(d) for d in plan]
+            for d in new_plan:
+                if d.get('id') == direction['id']:
+                    d['status'] = 'done'
+                    d['reason'] = reason
+                    d['iterations'] = iterations
+            _remember(job, search_plan=new_plan)
     with SessionLocal.begin() as session:
         job = session.get(ResearchJob, job_id)
         current = _result(job)
         plan = current.get('search_plan') or []
-        volume_done = bool(plan) and all(d.get('status') == 'done' for d in plan)
+        all_done = bool(plan) and all(d.get('status') == 'done' for d in plan)
+        limit_reached = bool(current.get('research_limit_reached'))
         job.total_discovered = discovered_total
-        _remember(job, discovery_volume_done=volume_done,
+        _remember(job, discovery_done=all_done,
+                  discovery_volume_done=all_done and not limit_reached,
                   sample_completeness='не доказана')
     return used
 
@@ -426,7 +486,20 @@ async def _research_events(provider: ResearchProvider, job_id: int, root: int,
         institution_id = entry['institution_id']
         if institution_id in events_done:
             continue
-        response = await provider.research_events(_event_prompt(entry['name'], entry['locality']))
+        # Централизованный бюджет: вызов исследования мероприятий резервируется
+        # до вызова провайдера (единый механизм для всех путей вызова).
+        try:
+            with SessionLocal.begin() as session:
+                research_budget.reserve(session, root, 'event_call')
+        except research_budget.BudgetExhausted as exc:
+            failures.append(f'events: {exc}')
+            break
+        try:
+            response = await provider.research_events(_event_prompt(entry['name'], entry['locality']))
+        except AllProvidersUnavailable:
+            with SessionLocal.begin() as session:
+                research_budget.release(session, root, 'event_call')
+            raise
         with SessionLocal.begin() as session:
             job = session.get(ResearchJob, job_id)
             call = _capture(session, job_id, provider)

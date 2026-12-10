@@ -11,5 +11,9 @@ class ContactDecision(BaseModel):
     """Ручное решение по контакту-кандидату: подтверждение принадлежности."""
     decision: Literal['подтвердить', 'опровергнуть']
     affiliation: str | None = None
+class QuestionDecision(BaseModel):
+    """Ручное разрешение обязательного вопроса составной задачи."""
+    decision: Literal['resolved', 'open']
+    comment: str | None = None
 class Settings(BaseModel):
     categories: list[dict]; exclusions: list[str]; weights: dict[str, int]

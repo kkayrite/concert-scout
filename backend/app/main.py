@@ -9,7 +9,7 @@ from sqlalchemy import select, func
 from openpyxl import Workbook
 from .database import Base, engine, get_db
 from .models import Institution, Contact, Source, Instrument, SearchRun
-from .schemas import SearchRequest, InstitutionUpdate, ContactDecision
+from .schemas import SearchRequest, InstitutionUpdate, ContactDecision, QuestionDecision
 from .search import build_queries, discover, fetch_page, classify_instrument
 from .research_models import ResearchJob, InstitutionCandidate, CandidateInstitution, CandidateDocument, InstitutionDuplicate, Claim, ClaimEvidence, Evidence, SourceDocument, ManualReviewTask, ManualReviewAction, SourceAssessment, ProviderCall, ReviewAttachment, ContactCandidate
 from .research_runner import (cancel as cancel_research, dispatch_due, pause as pause_research,
@@ -369,6 +369,31 @@ def decide_contact_candidate(candidate_pk:int, body:ContactDecision, db:Session=
     else:
         cc.status='опровергнут'
     db.commit(); return {"ok":True}
+@app.patch("/api/manual-review/{task_id}/questions/{q_index}")
+def decide_review_question(task_id:int, q_index:int, body:QuestionDecision, db:Session=Depends(get_db)):
+    """Ручное разрешение обязательного вопроса составной задачи. Задача
+    закрывается только когда разрешены ВСЕ обязательные вопросы; частичное
+    разрешение оставляет задачу открытой; история решений сохраняется."""
+    task=db.get(ManualReviewTask,task_id)
+    if not task: raise HTTPException(404,"Задача ручной проверки не найдена")
+    questions=task.questions or []
+    if not (0 <= q_index < len(questions)): raise HTTPException(404,"Вопрос не найден")
+    questions=[dict(x) for x in questions]  # копии: мутация JSON in-place не детектируется
+    q=questions[q_index]
+    q['resolved']=body.decision=='resolved'
+    q['resolved_at']=utcnow().isoformat() if q['resolved'] else None
+    task.questions=questions
+    db.add(ManualReviewAction(task_id=task.id,status=task.status,
+                              criterion='ручное разрешение вопроса',
+                              comment=body.comment or f'вопрос {q_index}: {body.decision}'))
+    if questions and all(x.get('resolved') for x in questions):
+        task.status='выполнено'; task.updated_at=utcnow()
+        db.add(ManualReviewAction(task_id=task.id,status='выполнено',
+                                  criterion='все обязательные вопросы разрешены',
+                                  comment='Задача закрыта после разрешения всех вопросов'))
+    db.commit()
+    return {"ok":True,"status":task.status,
+            "questions":[{'subject':x.get('subject'),'resolved':x.get('resolved')} for x in questions]}
 @app.get("/api/health")
 def health(): return {"status":"ok"}
 @app.get("/api/settings")

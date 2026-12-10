@@ -104,8 +104,9 @@ def test_discovery_continues_after_incomplete_response(runner_env):
                         {'id': 1, 'locality': 'Королёв', 'category': 'музей',
                          'status': 'pending'}])
         job_id = job.id
-    provider = ScriptedProvider([_institutions('Библиотека № 1'),
-                                 _institutions('Музей № 2')])
+    empty = _institutions()
+    provider = ScriptedProvider([_institutions('Библиотека № 1'), empty, empty,
+                                 _institutions('Музей № 2'), empty, empty])
     used = asyncio.run(_discover(provider, job_id, job_id, 10,
                                  {'search_plan': [
                                      {'id': 0, 'status': 'pending'},
@@ -113,7 +114,7 @@ def test_discovery_continues_after_incomplete_response(runner_env):
     with factory() as db:
         job = db.get(ResearchJob, job_id)
         plan = job.result['search_plan']
-        assert len(provider.prompts) == 2  # продолжение после неполного ответа
+        assert len(provider.prompts) == 6  # итерации внутри направлений
         assert all(d['status'] == 'done' for d in plan)
         assert job.result['discovery_volume_done'] is True
         assert job.result['sample_completeness'] == 'не доказана'
@@ -129,13 +130,14 @@ def test_known_institutions_used_and_not_reprocessed(runner_env):
                         {'id': 1, 'locality': 'Королёв', 'category': 'музей',
                          'status': 'pending'}])
         job_id = job.id
-    provider = ScriptedProvider([_institutions('Библиотека № 1'),
-                                 _institutions('Библиотека № 1')])
+    empty = _institutions()
+    provider = ScriptedProvider([_institutions('Библиотека № 1'), empty, empty,
+                                 _institutions('Библиотека № 1'), empty, empty])
     asyncio.run(_discover(provider, job_id, job_id, 10,
                           {'search_plan': [
                               {'id': 0, 'status': 'pending'},
                               {'id': 1, 'status': 'pending'}]}, []))
-    assert 'Библиотека № 1' in provider.prompts[1]  # известные в промпте
+    assert 'Библиотека № 1' in provider.prompts[3]  # известные в промпте
     with factory() as db:
         names = db.scalars(select(InstitutionCandidate.name)).all()
         assert names.count('Библиотека № 1') == 1  # повтор не дублируется
@@ -169,7 +171,8 @@ def test_model_ignores_recommendation_server_keeps_all(runner_env):
                          'status': 'pending'}])
         job_id = job.id
     names = [f'Учр {i}' for i in range(6)]
-    provider = ScriptedProvider([_institutions(*names)])
+    empty = _institutions()
+    provider = ScriptedProvider([_institutions(*names), empty, empty])
     asyncio.run(_discover(provider, job_id, job_id, 10,
                           {'search_plan': [{'id': 0, 'status': 'pending'}]}, []))
     with factory() as db:
@@ -188,12 +191,13 @@ def test_recovery_multi_step_discovery(runner_env):
     recover_interrupted()
     with factory() as db:
         assert db.get(ResearchJob, job_id).status != 'RUNNING'
-    provider = ScriptedProvider([_institutions('Музей № 2')])
+    empty = _institutions()
+    provider = ScriptedProvider([_institutions('Музей № 2'), empty, empty])
     asyncio.run(_discover(provider, job_id, job_id, 10,
                           {'search_plan': [
                               {'id': 0, 'status': 'done'},
                               {'id': 1, 'status': 'pending'}]}, []))
-    assert len(provider.prompts) == 1  # выполненное направление не повторено
+    assert len(provider.prompts) == 3  # выполненное направление не повторено
     with factory() as db:
         plan = db.get(ResearchJob, job_id).result['search_plan']
         assert plan[0]['status'] == 'done' and plan[1]['status'] == 'done'

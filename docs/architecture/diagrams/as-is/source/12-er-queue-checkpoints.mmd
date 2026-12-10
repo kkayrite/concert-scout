@@ -11,6 +11,8 @@ erDiagram
     institution_candidates ||--o{ candidate_job_links : ""
     research_jobs ||--o{ provider_calls : ""
     research_jobs ||--o{ result_provenance : ""
+    research_jobs ||--|| research_budget : "бюджет дерева (уникальный root)"
+    research_jobs ||--|| research_budget : "бюджет дерева (уникальный root)"
 
     research_jobs {
         int id PK
@@ -51,4 +53,14 @@ erDiagram
     candidate_job_links {
         int candidate_id PK
         int job_id PK
+    }
+
+    research_budget {
+        int id PK
+        int root_job_id FK "уникальный"
+        int provider_calls
+        int document_loads
+        int event_calls
+        int image_calls
+        datetime updated_at
     }

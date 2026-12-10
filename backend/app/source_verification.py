@@ -13,6 +13,7 @@ from .research_models import InstitutionCandidate, CandidateDocument, CandidateI
 from .research_service import normalized
 from .source_issues import auto_close_tasks
 from .timeutil import utcnow
+from .config import FETCH_PROXY, FETCH_TIMEOUT, HTTP_TRUST_ENV
 
 def addresses_equivalent(first, second):
     a,b=normalized(first),normalized(second)
@@ -153,7 +154,10 @@ def extract_contacts(session, institution, doc, candidate):
                     reason='Контакты извлечены из источника; принадлежность филиалу или головной организации не установлена',
                     question='Проверьте раздельно: контакт относится к филиалу или к головной организации?',
                     potential_value='Актуальные контакты учреждения',
-                    claim_subject='контакты'))
+                    claim_subject='контакты',
+                    questions=[{'subject': 'контакты',
+                                'text': 'Проверьте раздельно: контакт относится к филиалу или к головной организации?',
+                                'resolved': False, 'resolved_at': None}]))
     return created
 
 def public_url(url):
@@ -165,10 +169,37 @@ def public_url(url):
         raise ValueError('Источник указывает на непубличный адрес')
     return urldefrag(url)[0]
 
+def _extract_pdf_text(data: bytes):
+    """Текстовый слой PDF с номерами страниц; None если текстового слоя нет."""
+    from io import BytesIO
+    from pypdf import PdfReader
+    reader = PdfReader(BytesIO(data))
+    chunks = []
+    for index, page in enumerate(reader.pages):
+        try:
+            page_text = (page.extract_text() or '').strip()
+        except Exception:
+            page_text = ''
+        if page_text:
+            chunks.append(f'[стр. {index + 1}] {page_text}')
+    if not chunks:
+        return None, len(reader.pages)
+    return '\n'.join(chunks), len(reader.pages)
+
+
 async def load_document(url):
+    """Маршрутизация по фактическому типу содержимого (ADR-024):
+    HTML, PDF с текстовым слоем; PDF без текстового слоя — ручная проверка
+    или поддерживаемый визуальный анализ; изображения — существующий
+    механизм анализа. Ограничения размера/времени и защиты сохраняются."""
     url = public_url(url)
     origin = urlsplit(url)
-    async with httpx.AsyncClient(timeout=15, follow_redirects=False, headers={'User-Agent': USER_AGENT}) as client:
+    client_kwargs = {'timeout': FETCH_TIMEOUT, 'follow_redirects': False,
+                     'headers': {'User-Agent': USER_AGENT},
+                     'trust_env': HTTP_TRUST_ENV}
+    if FETCH_PROXY:
+        client_kwargs['proxy'] = FETCH_PROXY
+    async with httpx.AsyncClient(**client_kwargs) as client:
         robots_url = f'{origin.scheme}://{origin.netloc}/robots.txt'
         robots = await client.get(robots_url)
         if robots.status_code == 200:
@@ -178,14 +209,26 @@ async def load_document(url):
             raise ValueError(f'Не удалось проверить robots.txt: HTTP {robots.status_code}')
         async with client.stream('GET', url) as response:
             response.raise_for_status()
-            if 'html' not in response.headers.get('content-type', '').lower():
-                raise ValueError('Источник не является HTML')
+            content_type = response.headers.get('content-type', '').lower()
             data = bytearray()
             async for chunk in response.aiter_bytes():
                 data.extend(chunk)
                 if len(data) > MAX_BYTES: raise ValueError('Превышен размер источника')
-            encoding = response.encoding or 'utf-8'
-        soup = BeautifulSoup(bytes(data).decode(encoding, 'replace'), 'html.parser')
+            raw = bytes(data)
+        is_pdf = 'pdf' in content_type or raw[:5] == b'%PDF-'
+        if is_pdf:
+            text, page_count = _extract_pdf_text(raw)
+            if text is None:
+                raise ValueError('PDF без текстового слоя: требуется ручная проверка '
+                                 'или поддерживаемый визуальный анализ')
+            return {'url': url, 'title': None, 'text': text,
+                    'checksum': hashlib.sha256(raw).hexdigest(),
+                    'images': [], 'links': [],
+                    'content_type': 'application/pdf', 'page_count': page_count}
+        if 'html' not in content_type:
+            raise ValueError(f'Неподдерживаемый тип содержимого: {content_type or "неизвестен"}; '
+                             'маршрутизация HTML/PDF/изображение')
+        soup = BeautifulSoup(raw.decode(response.encoding or 'utf-8', 'replace'), 'html.parser')
         page_title = soup.title.get_text(' ', strip=True).lower() if soup.title else ''
         if any(s in page_title for s in ('captcha', 'капча', 'проверка безопасности', 'доступ ограничен')):
             raise ValueError('CAPTCHA или проверка доступа: требуется ручная проверка')
@@ -194,15 +237,17 @@ async def load_document(url):
         for node in soup(['script', 'style', 'noscript']): node.decompose()
         title = soup.title.get_text(' ', strip=True) if soup.title else None
         text = soup.get_text(' ', strip=True)
-        return {'url':url, 'title':title, 'text':text, 'checksum':hashlib.sha256(data).hexdigest(),
+        return {'url':url, 'title':title, 'text':text, 'checksum':hashlib.sha256(raw).hexdigest(),
                 'images':[urljoin(url, image.get('src')) for image in soup.select('img[src]')[:100]],
-                'links':[(a.get_text(' ',strip=True),urljoin(url,a.get('href'))) for a in soup.select('a[href]')[:500]]}
+                'links':[(a.get_text(' ',strip=True),urljoin(url,a.get('href'))) for a in soup.select('a[href]')[:500]],
+                'content_type': 'text/html', 'page_count': None}
 
 def save_document(session, candidate, content):
     doc = session.scalar(select(SourceDocument).where(SourceDocument.canonical_url == content['url'], SourceDocument.checksum == content['checksum']))
     if not doc:
         doc = SourceDocument(url=content['url'], canonical_url=content['url'], title=content['title'], text=content['text'],
-            image_urls=content['images'], checksum=content['checksum'], load_status='загружен', analysis_status='ожидает анализа')
+            image_urls=content['images'], checksum=content['checksum'], load_status='загружен', analysis_status='ожидает анализа',
+            content_type=content.get('content_type'), page_count=content.get('page_count'))
         session.add(doc); session.flush()
     if not session.get(CandidateDocument, (candidate.id, doc.id)):
         session.add(CandidateDocument(candidate_id=candidate.id, document_id=doc.id)); session.flush()
@@ -231,7 +276,7 @@ def identify_candidate(session, candidate, doc, requested_locality):
     if same_name and not existing:
         candidate.status='обнаружено возможное совпадение'; candidate.possible_duplicates=[i.id for i in same_name]
         task=session.scalar(select(ManualReviewTask).where(ManualReviewTask.candidate_id==candidate.id,ManualReviewTask.document_id==doc.id,ManualReviewTask.status.in_(['ожидает','отложено'])))
-        if not task: session.add(ManualReviewTask(candidate_id=candidate.id,document_id=doc.id,reason='Совпадает название, но адрес отличается',question='Это то же учреждение после переезда или отдельный филиал?',potential_value='Предотвращение ошибочного объединения или дубля',priority='обычный',claim_subject='идентификация'))
+        if not task: session.add(ManualReviewTask(candidate_id=candidate.id,document_id=doc.id,reason='Совпадает название, но адрес отличается',question='Это то же учреждение после переезда или отдельный филиал?',potential_value='Предотвращение ошибочного объединения или дубля',priority='обычный',claim_subject='идентификация',questions=[{'subject':'идентификация','text':'Это то же учреждение после переезда или отдельный филиал?','resolved':False,'resolved_at':None}]))
         return None
     if len(existing) > 1:
         candidate.status='обнаружено возможное совпадение'; return None

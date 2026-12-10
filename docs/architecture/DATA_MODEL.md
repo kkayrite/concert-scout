@@ -151,6 +151,8 @@ erDiagram
         string load_status "загружен / не загружен"
         string analysis_status
         string reliability
+        string content_type "фактический тип содержимого: text/html / application/pdf"
+        int page_count "nullable; число страниц PDF"
     }
     document_search_links {
         int document_id PKFK
@@ -404,9 +406,19 @@ erDiagram
         string priority "обычный/высокий"
         string status "ожидает/отложено/выполнено/окончательно недоступен"
         string claim_subject "утверждение задачи: идентификация/доступность источника/состояние концерта/инструмент/контакты; автозакрытие claim-осведомлённое"
+        json questions "обязательные вопросы составной задачи: [{subject,text,resolved,resolved_at}]; автозакрытие только при resolved всех вопросов"
         datetime created_at
         datetime updated_at
         text comment
+    }
+    research_budget {
+        int id PK
+        int root_job_id FK "уникальный; дерево заданий"
+        int provider_calls "резервы вызовов провайдера"
+        int document_loads "резервы загрузок источников (включая вложенные)"
+        int event_calls "резервы вызовов исследования мероприятий"
+        int image_calls "резервы анализа изображений"
+        datetime updated_at
     }
     contact_candidates {
         int id PK

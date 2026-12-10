@@ -22,6 +22,11 @@ _ADDITIVE = {
     },
     'manual_review_tasks': {
         'claim_subject': 'VARCHAR(60)',
+        'questions': 'TEXT',
+    },
+    'source_documents': {
+        'content_type': 'VARCHAR(40)',
+        'page_count': 'INTEGER',
     },
     'contacts': {
         'affiliation': "VARCHAR(40) DEFAULT 'не установлено'",
@@ -68,4 +73,8 @@ def upgrade() -> list[str]:
                 connection.exec_driver_sql(
                     f'ALTER TABLE "{table}" ADD COLUMN "{name}" {ddl}')
                 applied.append(f'{table}.{name}')
+    # Самодостаточность миграции: новые таблицы создаются и миграцией
+    # (checkfirst), а не только create_all при старте приложения.
+    from .research_models import ResearchBudget
+    ResearchBudget.__table__.create(bind=engine, checkfirst=True)
     return applied
